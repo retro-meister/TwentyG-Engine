@@ -11,8 +11,7 @@ use crate::{ENTRY_DELAY, Field, Game, Grade, Input, Mode, Piece, PieceStream, Ra
 mod master;
 mod staged;
 pub use staged::{
-    PREVIEW_LANES, ResidentTurn, commit_resident_turn, prepare_resident_turn,
-    score_resident_preview, start_staged,
+    ResidentTurn, commit_resident_turn, prepare_resident_turn, score_resident_preview, start_staged,
 };
 
 const INITIAL: u32 = 0;

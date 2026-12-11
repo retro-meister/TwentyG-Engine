@@ -131,7 +131,7 @@ pub fn value_samples(mode: Mode, seed: u16) -> Vec<ValueSample> {
         let mut positions = Vec::new();
         while future.ending.is_none() && !matches!(future.state, State::Finished) {
             if matches!(future.state, State::EntryDelay(ENTRY_DELAY))
-                && (future.piece_count - game.piece_count) % 24 == 0
+                && (future.piece_count - game.piece_count).is_multiple_of(24)
             {
                 positions.push((features(&future), future.clock_frames));
             }

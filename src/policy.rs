@@ -7,12 +7,11 @@ mod value;
 pub use value::{VALUE_FEATURES, value_samples};
 
 pub use compact20g::{Answer as RaceAnswer, Query as RaceQuery, search_batch as search_race_query};
-pub use race::{
-    PREVIEW_LANES, ResidentTurn, commit_resident_turn, prepare_resident_turn,
-    score_resident_preview, start_staged,
-};
 pub use race::{RaceResult, RaceRun, RaceTuning, landing_case, preview_lanes, race_reference};
 pub use race::{ResidentGame, advance_resident, resident_pending, resident_result, start_resident};
+pub use race::{
+    ResidentTurn, commit_resident_turn, prepare_resident_turn, score_resident_preview, start_staged,
+};
 pub use rollout::{FEATURE_NAMES, MoveRanker, TrainingPair};
 
 use std::collections::{HashSet, VecDeque};
@@ -362,7 +361,8 @@ pub fn audit_move_coverage(game: &Game<'_>) -> Option<PlacementAudit> {
     let cells = |(_, landing): (Vec<Input>, Game<'static>)| landing.observe().active.unwrap().cells;
     let neutral = spawn(Input::Neutral, Input::Neutral)?;
     let base: HashSet<_> = placements(&neutral).into_iter().map(cells).collect();
-    let mut more = base.clone();
+    let standard = base.len();
+    let mut more = base;
     more.extend(search_placements(&neutral, 20, true).into_iter().map(cells));
     let deeper = more.len();
     for direction in [Input::Neutral, Input::Left, Input::Right] {
@@ -380,7 +380,7 @@ pub fn audit_move_coverage(game: &Game<'_>) -> Option<PlacementAudit> {
         }
     }
     Some(PlacementAudit {
-        standard: base.len(),
+        standard,
         deeper,
         entry: more.len(),
     })

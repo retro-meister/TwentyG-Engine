@@ -8,7 +8,6 @@ use crate::{FallingPiece, Game, Input, Mode, Piece, State};
 
 use super::{RaceTuning, query_input, resident_pending};
 
-pub const PREVIEW_LANES: usize = MAX_SHORTLIST_SIZE.next_power_of_two();
 const INVALID_SCORE: i64 = i64::MIN;
 
 // The active piece and controls, the shortlist length, then the packed
@@ -155,7 +154,7 @@ mod tests {
                     "prepare at level {}",
                     memory[17] as u16
                 );
-                let scores = core::array::from_fn::<_, PREVIEW_LANES, _>(|lane| {
+                let scores = core::array::from_fn::<_, MAX_SHORTLIST_SIZE, _>(|lane| {
                     if mode == Mode::Master {
                         score_resident_preview::<true>(&memory, &turn, lane)
                     } else {

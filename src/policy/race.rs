@@ -8,11 +8,10 @@ mod batch;
 mod resident;
 pub use batch::{RaceResult, RaceRun, race_reference};
 pub use resident::{
-    PREVIEW_LANES, ResidentTurn, commit_resident_turn, prepare_resident_turn,
-    score_resident_preview, start_staged,
+    ResidentGame, advance_resident, resident_pending, resident_result, start_resident,
 };
 pub use resident::{
-    ResidentGame, advance_resident, resident_pending, resident_result, start_resident,
+    ResidentTurn, commit_resident_turn, prepare_resident_turn, score_resident_preview, start_staged,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,16 +101,20 @@ struct Landing {
 struct Choice {
     after: Game<'static>,
     inputs: Vec<Input>,
-    entry: Entry,
     value: i64,
 }
 
 pub(super) fn plan_entry(game: &Game<'_>, tuning: RaceTuning) -> Entry {
     landings(entry_spawns(game), movement_depth(game), false)
         .into_iter()
-        .map(|landing| evaluate(game, landing, tuning))
-        .max_by_key(|choice| choice.value)
-        .map_or_else(Entry::default, |choice| choice.entry)
+        .map(|mut landing| {
+            (
+                evaluate_state(game, &mut landing.state, tuning),
+                landing.entry,
+            )
+        })
+        .max_by_key(|&(value, _)| value)
+        .map_or_else(Entry::default, |(_, entry)| entry)
 }
 
 fn entry_spawns<'a>(game: &'a Game<'_>) -> impl Iterator<Item = (Game<'static>, Entry)> + 'a {
@@ -441,7 +444,6 @@ fn evaluate(origin: &Game<'_>, mut landing: Landing, tuning: RaceTuning) -> Choi
     Choice {
         after: landing.state,
         inputs: landing.inputs,
-        entry: landing.entry,
         value,
     }
 }
