@@ -136,6 +136,8 @@ pub(super) fn plan(game: &Game<'_>, tuning: RaceTuning) -> Vec<Input> {
                 return choice.inputs;
             }
             -500_000 + choice.value
+        } else if let Some(clock) = preview_finish(&choice.after, tuning) {
+            finish_priority(clock)
         } else if let Some(preview) = spawn(&choice.after, Entry::default()) {
             let future = landings(
                 [(preview, Entry::default())],
@@ -399,7 +401,47 @@ fn evaluate_state(origin: &Game<'_>, state: &mut Game<'_>, tuning: RaceTuning) -
     race_value(origin, state, prior, tuning)
 }
 
+fn finish_priority(clock: u32) -> i64 {
+    i64::MAX / 8 - i64::from(clock)
+}
+
+fn preview_finish(after: &Game<'_>, tuning: RaceTuning) -> Option<u32> {
+    // One spawn and a four-line clear can reach 999 from level 994.
+    if tuning.finish_clear_cost == 0 || after.level < 994 || after.gm_checks != 3 {
+        return None;
+    }
+    let mut roots = [[0; INPUT_WORDS]; compact20g::MAX_SPAWNS];
+    let mut first = None;
+    let mut count = 0;
+    for (active, _) in entry_spawns(after) {
+        roots[count] = query_input(&active)?;
+        count += 1;
+        // All entry variants share the same board, level and spawn clock.
+        first.get_or_insert(active);
+    }
+    let template = first?;
+    let mut moves = [0; OUTPUT_WORDS];
+    compact20g::search_entry(&compact20g::batch_query(&roots[..count]), &mut moves);
+    if moves[0] == compact20g::OVERFLOW {
+        return None;
+    }
+
+    let mut finish = None;
+    for &word in &moves[1..1 + moves[0] as usize] {
+        let mut next = landing_state(&template, word & !0xf000)?;
+        settle_landing(&mut next);
+        if next.grade == Grade::GM {
+            finish =
+                Some(finish.map_or(next.clock_frames, |clock: u32| clock.min(next.clock_frames)));
+        }
+    }
+    finish
+}
+
 fn race_value(origin: &Game<'_>, after: &Game<'_>, prior: u16, tuning: RaceTuning) -> i64 {
+    if tuning.finish_clear_cost != 0 && after.grade == Grade::GM {
+        return finish_priority(after.clock_frames);
+    }
     let lines = i32::from(after.level - prior);
     let stage = usize::from(prior >= 300) + usize::from(prior >= 500);
     let (level, target, _) = GM_CHECKPOINTS[stage];
@@ -501,6 +543,26 @@ fn clear_readiness(field: &crate::Field) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_finish_predicts_the_clock_of_the_visible_piece() {
+        let mut game = Game::seeded(Mode::Master, 0);
+        game.state = State::EntryDelay(crate::ENTRY_DELAY);
+        game.upcoming = crate::PieceStream::preview_only(Some(Piece::I));
+        game.level = 998;
+        game.score = GM_CHECKPOINTS[2].1;
+        game.gm_checks = 3;
+        game.field.rows[crate::HEIGHT - 1] = FULL_ROW ^ (0b1111 << 3);
+
+        let mut played = spawn(&game, Entry::default()).unwrap();
+        played.step(Input::Down).unwrap();
+        settle_landing(&mut played);
+        assert_eq!(played.grade, Grade::GM);
+        assert_eq!(
+            preview_finish(&game, RaceTuning::for_mode(Mode::Master)),
+            Some(played.clock_frames)
+        );
+    }
 
     #[test]
     fn level_stop_readiness_ignores_holes_covered_from_above() {
