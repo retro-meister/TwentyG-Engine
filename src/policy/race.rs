@@ -4,6 +4,7 @@ use super::compact20g::{self, INPUT_WORDS, OUTPUT_WORDS};
 use super::{EARLY_CHECKPOINTS, FINAL_CHECKPOINT, board_value, forecast, settle_landing};
 use crate::{DAS_DELAY, FULL_ROW, GM_CHECKPOINTS, Game, Grade, Input, Mode, ONE_ROW, Piece, State};
 
+pub(super) mod credits;
 mod reference;
 mod resident;
 pub use reference::{RaceResult, race_reference};

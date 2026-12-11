@@ -2,10 +2,12 @@ use twentyg_engine::policy::Bot;
 use twentyg_engine::{Game, Grade, Mode, Phase};
 
 #[test]
-fn record_runs_survive_the_staff_roll() {
+fn ranked_replays_survive_the_staff_roll() {
     for (mode, seed, ranked, roll) in [
-        (Mode::Master, 63096, 0xaf7408b081c4fc97, 0x7d3ba779a5fe1893),
-        (Mode::TwentyG, 45162, 0x3f75d0763be119fd, 0x7182c377306dffc4),
+        // This GM previously topped out during the roll.
+        (Mode::Master, 59984, 0xf5731fbbc39a2e80, 0xe7fe8369abcd9b61),
+        (Mode::Master, 63096, 0xaf7408b081c4fc97, 0xe9e50de89891b209),
+        (Mode::TwentyG, 45162, 0x3f75d0763be119fd, 0x37d31bee1f300e85),
     ] {
         let mut game = Game::seeded(mode, seed);
         let mut bot = Bot::default();

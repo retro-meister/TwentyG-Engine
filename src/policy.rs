@@ -1,11 +1,10 @@
 //! Frame-input policy for ranked play and staff-roll survival.
 
 mod compact20g;
-mod credits;
 mod race;
 
-use race::RaceTuning;
 pub use race::{RaceResult, preview_lanes, race_reference};
+use race::{RaceTuning, credits};
 pub use race::{ResidentGame, resident_pending, resident_result};
 pub use race::{
     ResidentTurn, commit_resident_turn, prepare_resident_turn, score_resident_preview, start_staged,
@@ -51,9 +50,13 @@ impl Bot {
     pub fn input(&mut self, game: &Game<'_>) -> Input {
         let tuning = RaceTuning::for_mode(game.mode);
         let observed = game.observe();
-        if game.ending.is_none() && observed.phase == Phase::Entry {
+        if observed.phase == Phase::Entry {
             if matches!(game.state, State::EntryDelay(ENTRY_DELAY)) {
-                self.race_entry = race::plan_entry(game, tuning);
+                self.race_entry = if game.ending.is_some() {
+                    credits::entry(game)
+                } else {
+                    race::plan_entry(game, tuning)
+                };
             }
             return self.race_entry.input(game.state);
         }
@@ -69,7 +72,11 @@ impl Bot {
             .into();
             self.piece_number = Some(piece.number);
         }
-        self.inputs.pop_front().unwrap_or(Input::Down)
+        self.inputs.pop_front().unwrap_or(if game.ending.is_some() {
+            Input::Neutral
+        } else {
+            Input::Down
+        })
     }
 }
 
