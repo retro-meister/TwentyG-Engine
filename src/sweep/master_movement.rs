@@ -2,11 +2,11 @@
 
 use core::mem::MaybeUninit;
 
+use super::movement_20g::{self, OUTPUT_WORDS};
 #[cfg(test)]
-use super::super::forecast;
-use super::compact20g::{self, OUTPUT_WORDS};
-use crate::shape_masks::SHAPES;
-use crate::{DAS_DELAY, FallingPiece, Game, Input, ONE_ROW, Piece, State};
+use crate::bot::forecast_with_visible_next;
+use crate::game::shape_masks::SHAPES;
+use crate::game::{DAS_DELAY, FallingPiece, Game, Input, ONE_ROW, Piece, State};
 
 const MAX_NODES: usize = 2048;
 const POSES: usize = 21 * 13 * 4;
@@ -156,7 +156,7 @@ impl Physics {
             blocked,
             gravity: game.mode.gravity(game.level),
             #[cfg(test)]
-            oracle: forecast(game),
+            oracle: forecast_with_visible_next(game),
         }
     }
 
@@ -190,7 +190,7 @@ impl Physics {
                 p.rotation = rotation;
             } else {
                 (p.x, p.rotation) =
-                    compact20g::rotate_at(&self.rows, kind, p.x, p.y, p.rotation, turn);
+                    movement_20g::rotate_at(&self.rows, kind, p.x, p.y, p.rotation, turn);
             }
         }
         let horizontal = Input::Left | Input::Right;
@@ -229,7 +229,7 @@ impl Physics {
             !self.fits(p.x, p.y + 1, p.rotation)
         };
         if p.y != old_y {
-            motion.lock = crate::LOCK_DELAY;
+            motion.lock = crate::game::LOCK_DELAY;
         }
         if grounded {
             motion.fraction = 0;
@@ -285,7 +285,7 @@ struct Queue {
 impl Queue {
     fn enqueue(&mut self, node: Node) -> Option<()> {
         let p = node.motion.piece;
-        let pose = compact20g::pose_key(p.x, p.y, p.rotation);
+        let pose = movement_20g::pose_key(p.x, p.y, p.rotation);
         let bit = 1 << (2 * encode(node.motion.input) + u8::from(node.motion.charged));
         let visited = self.seen.get_mut(pose)?;
         if *visited & bit == 0 {
@@ -341,7 +341,7 @@ pub(super) fn search(
         let previous = node.motion.input;
         let clockwise = if previous.has(Input::A) { 3 } else { 1 };
         let position = node.motion.piece;
-        let pose = compact20g::pose_key(position.x, position.y, position.rotation);
+        let pose = movement_20g::pose_key(position.x, position.y, position.rotation);
         let tried = &mut tried_drop[pose];
         for turn in [0, clockwise, 2] {
             let code = 3 | (turn << 2);
@@ -370,7 +370,7 @@ pub(super) fn search(
             if elapsed >= 64 || soft >= 32 {
                 return None;
             }
-            let word = compact20g::landing_word(
+            let word = movement_20g::landing_word(
                 piece.kind as usize,
                 piece.x,
                 piece.y,

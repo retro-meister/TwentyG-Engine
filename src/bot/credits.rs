@@ -1,7 +1,9 @@
 //! Play the timed roll using 20G reachability and the one visible preview.
-use super::{Entry, compact20g, entry_spawns, forecast, query_input};
-use crate::policy::{board_value, settle_landing};
-use crate::{Game, Input, Phase, State};
+use super::evaluation::board_value;
+use super::settle_landing;
+use super::{Entry, entry_spawns, forecast_with_visible_next, query_input};
+use crate::game::{Game, Input, Phase, State};
+use crate::movement_20g;
 
 struct Placement {
     inputs: Vec<Input>,
@@ -10,20 +12,20 @@ struct Placement {
 }
 
 fn placements<'a>(game: &'a Game<'_>) -> impl Iterator<Item = Placement> + 'a {
-    let mut moves = [0; compact20g::BATCH_OUTPUT_WORDS];
+    let mut moves = [0; movement_20g::BATCH_OUTPUT_WORDS];
     if let Some(query) = query_input(game) {
-        compact20g::search_batch(&compact20g::batch_query(&[query]), &mut moves);
+        movement_20g::search_batch(&movement_20g::batch_query(&[query]), &mut moves);
     }
-    let count = if moves[0] == compact20g::OVERFLOW {
+    let count = if moves[0] == movement_20g::OVERFLOW {
         0
     } else {
         moves[0] as usize
     };
     (0..count).map(move |index| {
-        let packed = compact20g::packed_landing(&moves, index);
-        let (_, word) = compact20g::landing_metadata((packed >> 32) as u32);
-        let path = compact20g::landing_inputs(packed, word);
-        let mut after = forecast(game);
+        let packed = movement_20g::packed_landing(&moves, index);
+        let (_, word) = movement_20g::landing_metadata((packed >> 32) as u32);
+        let path = movement_20g::landing_inputs(packed, word);
+        let mut after = forecast_with_visible_next(game);
         let mut inputs = Vec::new();
         for &bits in &path[..(word >> 16) as usize] {
             // At 20G the last rotation already lands on the stack. Let the
@@ -69,11 +71,11 @@ fn best_entry(game: &Game<'_>) -> Option<(i64, Entry)> {
         .max_by_key(|&(value, _)| value)
 }
 
-pub(in crate::policy) fn entry(game: &Game<'_>) -> Entry {
+pub(super) fn entry(game: &Game<'_>) -> Entry {
     best_entry(game).map_or_else(Entry::default, |(_, entry)| entry)
 }
 
-pub(in crate::policy) fn plan(game: &Game<'_>) -> Vec<Input> {
+pub(super) fn plan(game: &Game<'_>) -> Vec<Input> {
     let mut choices: Vec<_> = placements(game).collect();
     choices.sort_by_key(|p| std::cmp::Reverse(p.value));
     let mut best = None;

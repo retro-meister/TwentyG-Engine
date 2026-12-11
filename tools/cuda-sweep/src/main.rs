@@ -1,20 +1,33 @@
+//! Run and verify full seeded games with the staged CUDA backend.
+
+#[cfg(feature = "gpu")]
+mod gpu;
+
 use rayon::prelude::*;
 use std::{error::Error, time::Instant};
 use twentyg_engine::{
     Mode,
-    policy::{RaceResult, race_reference},
+    sweep::{RaceResult, race_reference},
 };
 
 type BenchError = Box<dyn Error + Send + Sync>;
-pub(super) const USAGE: &str = "Usage: twentyg-cuda-benchmark sweep <20g|master> <games> [offset [games-in-flight [cpu|staged|staged-verify]]]";
-pub(super) struct Config {
-    pub(super) mode: Mode,
-    pub(super) seeds: Vec<u16>,
+const USAGE: &str = "Usage: twentyg-cuda-benchmark sweep <20g|master> <games> [offset [games-in-flight [cpu|staged|staged-verify]]]";
+struct Config {
+    mode: Mode,
+    seeds: Vec<u16>,
     #[cfg(feature = "gpu")]
-    pub(super) group: usize,
+    group: usize,
 }
 
-pub(super) fn run(args: &[String]) -> Result<(), BenchError> {
+fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    match args.split_first() {
+        Some((cmd, args)) if cmd == "sweep" => run(args),
+        _ => Err(USAGE.into()),
+    }
+}
+
+fn run(args: &[String]) -> Result<(), BenchError> {
     let [mode, count, options @ ..] = args else {
         return Err(USAGE.into());
     };
@@ -95,9 +108,9 @@ pub(super) fn run(args: &[String]) -> Result<(), BenchError> {
 
 #[cfg(feature = "gpu")]
 fn staged_games(config: &Config) -> Result<Vec<RaceResult>, BenchError> {
-    use twentyg_engine::policy::{resident_result, start_staged};
+    use twentyg_engine::sweep::{resident_result, start_staged};
     let initial = vec![start_staged(config.mode); config.seeds.len()];
-    let states = super::gpu::staged(config, &initial)?;
+    let states = gpu::staged(config, &initial)?;
     let fallbacks = std::sync::atomic::AtomicUsize::new(0);
     let results = config
         .seeds

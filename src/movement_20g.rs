@@ -3,7 +3,7 @@
 //! The device benchmark compiles this same source. Inputs are 21 board rows
 //! (including row -1), packed into 11 words, followed by the piece and controls.
 
-use crate::shape_masks::SHAPES;
+use crate::game::shape_masks::SHAPES;
 
 pub const INPUT_WORDS: usize = 13;
 pub const OUTPUT_WORDS: usize = 129;

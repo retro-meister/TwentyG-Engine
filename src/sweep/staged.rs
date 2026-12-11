@@ -1,10 +1,11 @@
 //! Split a turn so the shortlist's preview searches can run independently.
 
+use super::state::{INITIAL, MASTER_MODE, UNSUPPORTED, digest, mode, restore, save};
 use super::{
-    MASTER_MODE, MAX_SHORTLIST_SIZE, OFFSET, ResidentGame, UNSUPPORTED, digest, enter_turn,
-    finished, master, mode, move_inputs, play_placement, preview_value, restore, save, shortlist,
+    MAX_SHORTLIST_SIZE, OFFSET, ResidentGame, enter_turn, finished, master_movement as master,
+    move_inputs, play_placement, preview_value, shortlist,
 };
-use crate::{FallingPiece, Game, Input, Mode, Piece, State};
+use crate::game::{FallingPiece, Game, Input, Mode, Piece, State};
 
 use super::{RaceTuning, query_input, resident_pending};
 
@@ -31,7 +32,7 @@ pub fn prepare_resident_turn<const LOW: bool>(
     if !resident_pending(memory) {
         return;
     }
-    let (mut game, mut digest) = if memory[0] == super::INITIAL {
+    let (mut game, mut digest) = if memory[0] == INITIAL {
         (Game::seeded(mode(memory), seed), OFFSET)
     } else {
         (restore(memory), digest(memory))
@@ -129,7 +130,7 @@ fn restore_turn(memory: &ResidentGame, turn: &ResidentTurn) -> Game<'static> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::policy::{race_reference, resident_result};
+    use crate::sweep::{race_reference, resident_result};
 
     #[test]
     fn staged_turns_match_reference_runs() {

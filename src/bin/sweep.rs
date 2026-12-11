@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::Instant;
 
-use twentyg_engine::policy::Bot;
+use twentyg_engine::bot::Bot;
 use twentyg_engine::{Game, Grade, Mode, Phase};
 
 const USAGE: &str = "Usage: sweep <20g|master> race <tune|holdout> <games> <300|500|999> [workers [offset]]\n       sweep trace <20g|master> race <seed>";

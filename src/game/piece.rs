@@ -1,4 +1,4 @@
-use crate::{Cell, SPAWN_COLUMN};
+use crate::game::{Cell, SPAWN_COLUMN};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Piece {
@@ -28,7 +28,7 @@ impl Piece {
     }
 
     fn shape(self, rotation: u8) -> u16 {
-        crate::shape_masks::SHAPES[self as usize][usize::from(rotation)]
+        crate::game::shape_masks::SHAPES[self as usize][usize::from(rotation)]
     }
 
     pub(crate) fn offsets(self, rotation: u8) -> [Cell; 4] {
