@@ -4,10 +4,10 @@ A Rust simulator and bot for the 1998 arcade game *Tetris: The Grand Master*. Tw
 
 | Mode | TwentyG GM finishes | TwentyG best time | Human WR |
 | :---: | :---: | :---: | :---: |
-| Master | 45,352 / 65,536 | **8:45.28** (seed `63096`) | 8:48.60 (777) |
+| Master | 37,715 / 65,536 | **8:36.53** (seed `36294`) | 8:48.60 (777) |
 | 20G | 28,493 / 65,536 | **8:12.55** (seed `45162`) | 8:32.53 (switchpalacecorner) |
 
-The simulator runs on CPU for live play and supports CUDA-accelerated GPU sweeps. On an RTX 4090, simulating all 65,536 starting seeds took **3 min 24 sec for Master** and **4 min 51 sec for 20G**.
+The simulator runs on CPU for live play and supports CUDA-accelerated GPU sweeps. On an RTX 4090, simulating all 65,536 starting seeds took **3 min 24 sec for Master** and **4 min 46 sec for 20G**.
 
 ## Watch it play
 
@@ -16,10 +16,10 @@ https://github.com/user-attachments/assets/47873924-7536-4db8-b1e9-f54b46371b7a
 With Rust installed, replay the fastest Master run from the repo root:
 
 ```sh
-cargo run --release --features gui --bin play -- --bot --seed 63096
+cargo run --release --features gui --bin play -- --bot --seed 36294
 ```
 
-For a fresh deal, replace `--seed 63096` with `--random`. To play yourself, omit `--bot`. Switch between Master and 20G in the game window.
+For a fresh deal, replace `--seed 36294` with `--random`. To play yourself, omit `--bot`. Switch between Master and 20G in the game window.
 
 ## How it plays
 
@@ -29,7 +29,8 @@ For a fresh deal, replace `--seed 63096` with `--random`. To play yourself, omit
 
 2. **Rank the candidates**
    - Simulate each landing and any line clears. A weighted heuristic rates the resulting board using features such as buried holes, uneven columns, and stack height.
-   - Factor in elapsed frames and progress toward the next GM checkpoint. In early Master, a slightly higher stack can earn a better rating because the next piece has less distance to fall.
+   - Factor in elapsed frames and progress toward the next GM checkpoint.
+   - In early Master, deliberately build a high stack while keeping the spawn area clear to minimise drop time. At level 240, transition to safer stacking as gravity increases. In 20G, pieces land instantly, so this strategy offers no speed advantage.
    - Keep the highest-rated placements for a closer look: up to 7 in Master and 15 in 20G.
 
 3. **Look one piece ahead**
