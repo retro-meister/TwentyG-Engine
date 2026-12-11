@@ -6,13 +6,20 @@ use super::{Entry, RaceResult, RaceTuning, landing_state, query_input, race_valu
 use crate::policy::{Bot, Evaluation, settle_landing};
 use crate::{ENTRY_DELAY, Field, Game, Grade, Input, Mode, Piece, PieceStream, Randomizer, State};
 
+mod master;
+mod staged;
+pub use staged::{
+    PREVIEW_LANES, ResidentTurn, commit_resident_turn, prepare_resident_turn,
+    score_resident_preview, start_staged,
+};
+
 const INITIAL: u32 = 0;
 const RUNNING: u32 = 1;
 const FINISHED: u32 = 2;
 const UNSUPPORTED: u32 = 3;
 const MASTER_MODE: u32 = 1 << 31;
 
-type Moves = [u64; OUTPUT_WORDS - 1];
+type Moves = [u64; master::MAX_LANDINGS];
 
 /// Packed state at the beginning of entry delay. The device retains these words
 /// between launches, and the host only needs them for completed results.
@@ -51,7 +58,7 @@ pub fn advance_resident(seed: u16, memory: &mut ResidentGame, turns: u32) {
         if finished(&game) {
             break;
         }
-        if enter_turn(&mut game, &mut digest, tuning).is_none() {
+        if enter_turn::<false>(&mut game, &mut digest, tuning).is_none() {
             memory[0] = UNSUPPORTED;
             return;
         }
@@ -67,9 +74,13 @@ pub fn advance_resident(seed: u16, memory: &mut ResidentGame, turns: u32) {
     save(&game, digest, memory);
 }
 
-fn enter_turn(game: &mut Game<'_>, digest: &mut u64, tuning: RaceTuning) -> Option<()> {
+fn enter_turn<const LOW: bool>(
+    game: &mut Game<'_>,
+    digest: &mut u64,
+    tuning: RaceTuning,
+) -> Option<()> {
     if matches!(game.state, State::EntryDelay(ENTRY_DELAY)) {
-        let entry = choose_entry(game, tuning)?;
+        let entry = choose_entry::<LOW>(game, tuning)?;
         while matches!(
             game.state,
             State::EntryDelay(_) | State::EntryEnd | State::Spawn
@@ -93,7 +104,7 @@ fn play_placement(game: &mut Game<'_>, digest: &mut u64, path: &[u8]) {
     }
 }
 
-fn choose_entry(game: &Game<'_>, tuning: RaceTuning) -> Option<Entry> {
+fn choose_entry<const LOW: bool>(game: &Game<'_>, tuning: RaceTuning) -> Option<Entry> {
     let mut roots = [[0; INPUT_WORDS]; MAX_SPAWNS];
     let mut sources: [Option<(Game<'static>, Entry)>; MAX_SPAWNS] = core::array::from_fn(|_| None);
     let mut count = 0;
@@ -113,6 +124,25 @@ fn choose_entry(game: &Game<'_>, tuning: RaceTuning) -> Option<Entry> {
     if count == 0 {
         return Some(Entry::default());
     }
+    let (first, _) = sources[0].as_ref()?;
+    if LOW && first.mode.gravity(first.level) < 20 * crate::ONE_ROW {
+        let mut low_roots = [master::Root::from_game(first)?; MAX_SPAWNS];
+        for (slot, source) in low_roots.iter_mut().zip(&sources[..count]) {
+            *slot = master::Root::from_game(&source.as_ref()?.0)?;
+        }
+        let mut moves = [0; master::MAX_LANDINGS];
+        let len = master::search(first, &low_roots[..count], false, &mut moves)?;
+        let mut best = (i64::MIN, Entry::default());
+        for &record in &moves[..len] {
+            let (word, soft, source) = master::metadata(record);
+            let (active, entry) = sources[source].as_ref()?;
+            let value = rate(game, active, word, soft, tuning)?;
+            if value >= best.0 {
+                best = (value, *entry);
+            }
+        }
+        return Some(best.1);
+    }
     let mut answer = [0; OUTPUT_WORDS];
     compact20g::search_entry(&compact20g::batch_query(&roots[..count]), &mut answer);
     if answer[0] == OVERFLOW {
@@ -131,7 +161,10 @@ fn choose_entry(game: &Game<'_>, tuning: RaceTuning) -> Option<Entry> {
     Some(best.1)
 }
 
-fn search(active: &Game<'_>, answer: &mut Moves) -> Option<usize> {
+fn search<const LOW: bool>(active: &Game<'_>, answer: &mut Moves) -> Option<usize> {
+    if LOW && active.mode.gravity(active.level) < 20 * crate::ONE_ROW {
+        return master::search(active, &[master::Root::from_game(active)?], true, answer);
+    }
     let query = compact20g::batch_query(&[query_input(active)?]);
     let mut packed = [0; compact20g::BATCH_OUTPUT_WORDS];
     compact20g::search_batch(&query, &mut packed);
@@ -159,26 +192,35 @@ fn rate(
 }
 
 fn move_state(record: u64) -> (u32, u8) {
-    (compact20g::landing_metadata((record >> 32) as u32).1, 1)
+    if master::is_master(record) {
+        let (word, soft, _) = master::metadata(record);
+        (word, soft)
+    } else {
+        (compact20g::landing_metadata((record >> 32) as u32).1, 1)
+    }
 }
 
 fn move_inputs(record: u64) -> ([u8; 11], usize) {
-    let word = move_state(record).0;
-    (
-        compact20g::landing_inputs(record, word),
-        (word >> 16) as usize,
-    )
+    if master::is_master(record) {
+        master::inputs(record)
+    } else {
+        let word = move_state(record).0;
+        (
+            compact20g::landing_inputs(record, word),
+            (word >> 16) as usize,
+        )
+    }
 }
 
 const SHORTLIST_SIZE: usize = 7;
 
-fn shortlist(
+fn shortlist<const LOW: bool>(
     game: &Game<'_>,
     tuning: RaceTuning,
     answer: &mut Moves,
     shortlist: &mut [(usize, i64); SHORTLIST_SIZE],
 ) -> Option<usize> {
-    let len = search(game, answer)?;
+    let len = search::<LOW>(game, answer)?;
     let mut kept = 0;
     for (index, &record) in answer[..len].iter().enumerate() {
         let (word, soft) = move_state(record);
@@ -198,7 +240,12 @@ fn shortlist(
     Some(kept)
 }
 
-fn preview_value(game: &Game<'_>, record: u64, value: i64, tuning: RaceTuning) -> Option<i64> {
+fn preview_value<const LOW: bool>(
+    game: &Game<'_>,
+    record: u64,
+    value: i64,
+    tuning: RaceTuning,
+) -> Option<i64> {
     let (word, soft) = move_state(record);
     let mut after = landing_state(game, word)?;
     after.soft_drop_frames = soft;
@@ -209,6 +256,25 @@ fn preview_value(game: &Game<'_>, record: u64, value: i64, tuning: RaceTuning) -
     let Some(preview) = spawn(&after, Entry::default()) else {
         return Some(-500_000 + value);
     };
+    if LOW && preview.mode.gravity(preview.level) < 20 * crate::ONE_ROW {
+        let mut moves = [0; master::MAX_LANDINGS];
+        let len = master::search(
+            &preview,
+            &[master::Root::from_game(&preview)?],
+            false,
+            &mut moves,
+        )?;
+        let mut future = i64::MIN;
+        for &record in &moves[..len] {
+            let (word, soft) = move_state(record);
+            future = future.max(rate(&after, &preview, word, soft, tuning)?);
+        }
+        return Some(if len == 0 {
+            -500_000
+        } else {
+            2 * value + 3 * future
+        });
+    }
     let mut reply = [0; OUTPUT_WORDS];
     compact20g::search(&query_input(&preview)?, &mut reply);
     if reply[0] == OVERFLOW {
@@ -227,14 +293,14 @@ fn preview_value(game: &Game<'_>, record: u64, value: i64, tuning: RaceTuning) -
 }
 
 fn choose_placement(game: &Game<'_>, tuning: RaceTuning) -> Option<([u8; 11], usize)> {
-    let mut answer = [0; OUTPUT_WORDS - 1];
+    let mut answer = [0; master::MAX_LANDINGS];
     let mut choices = [(0, i64::MIN); SHORTLIST_SIZE];
-    let kept = shortlist(game, tuning, &mut answer, &mut choices)?;
+    let kept = shortlist::<false>(game, tuning, &mut answer, &mut choices)?;
     let mut best = (i64::MIN, [0; 11], 0);
     for (index, value) in choices[..kept].iter().copied() {
         let record = answer[index];
         let (path, frames) = move_inputs(record);
-        let value = preview_value(game, record, value, tuning)?;
+        let value = preview_value::<false>(game, record, value, tuning)?;
         if value == i64::MAX {
             return Some((path, frames));
         }

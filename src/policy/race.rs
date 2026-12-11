@@ -8,6 +8,10 @@ mod batch;
 mod resident;
 pub use batch::{RaceResult, RaceRun, race_reference};
 pub use resident::{
+    PREVIEW_LANES, ResidentTurn, commit_resident_turn, prepare_resident_turn,
+    score_resident_preview, start_staged,
+};
+pub use resident::{
     ResidentGame, advance_resident, resident_pending, resident_result, start_resident,
 };
 

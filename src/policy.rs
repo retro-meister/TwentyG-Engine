@@ -5,6 +5,10 @@ mod race;
 mod rollout;
 
 pub use compact20g::{Answer as RaceAnswer, Query as RaceQuery, search_batch as search_race_query};
+pub use race::{
+    PREVIEW_LANES, ResidentTurn, commit_resident_turn, prepare_resident_turn,
+    score_resident_preview, start_staged,
+};
 pub use race::{RaceResult, RaceRun, RaceTuning, landing_case, race_reference};
 pub use race::{ResidentGame, advance_resident, resident_pending, resident_result, start_resident};
 pub use rollout::{FEATURE_NAMES, MoveRanker, TrainingPair};

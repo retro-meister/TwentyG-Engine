@@ -19,9 +19,14 @@ type Answer = [u32; OUTPUT_WORDS];
 mod gpu {
     use super::{Answer, Query, check, compact20g::search_batch, search, sweep};
     use cuda_core::{CudaContext, DeviceBuffer, DeviceCopy, LaunchConfig1D, PinnedHostBuffer};
+    use cuda_device::thread::ThreadIndex;
     use cuda_device::{DisjointSlice, cuda_module, kernel, launch_contract, thread};
     use std::error::Error;
     use std::time::Instant;
+    use twentyg_engine::policy::{
+        PREVIEW_LANES, ResidentTurn, commit_resident_turn, prepare_resident_turn,
+        score_resident_preview,
+    };
     use twentyg_engine::policy::{RaceAnswer, RaceQuery, ResidentGame, advance_resident};
 
     const THREADS: u32 = 128;
@@ -62,6 +67,195 @@ mod gpu {
                 advance_resident(seed, state, turns);
             }
         }
+
+        #[launch_contract(domain = 1, block = (32, 1, 1))]
+        #[kernel]
+        pub fn prepare_turn(
+            seeds: &[u16],
+            states: DisjointSlice<ResidentGame>,
+            turns: DisjointSlice<ResidentTurn>,
+        ) {
+            prepare_for::<false>(seeds, states, turns, thread::index_1d(), thread::index_1d());
+        }
+
+        #[launch_contract(domain = 1, block = (32, 1, 1))]
+        #[kernel]
+        pub fn prepare_master(
+            seeds: &[u16],
+            states: DisjointSlice<ResidentGame>,
+            turns: DisjointSlice<ResidentTurn>,
+        ) {
+            prepare_for::<true>(seeds, states, turns, thread::index_1d(), thread::index_1d());
+        }
+
+        fn prepare_for<const LOW: bool>(
+            seeds: &[u16],
+            mut states: DisjointSlice<ResidentGame>,
+            mut turns: DisjointSlice<ResidentTurn>,
+            index: ThreadIndex<'_>,
+            turn_index: ThreadIndex<'_>,
+        ) {
+            if let (Some(&seed), Some(state), Some(turn)) = (
+                seeds.get(index.get()),
+                states.get_mut(index),
+                turns.get_mut(turn_index),
+            ) {
+                prepare_resident_turn::<LOW>(seed, state, turn);
+            }
+        }
+
+        #[launch_contract(domain = 1, block = (32, 1, 1))]
+        #[kernel]
+        pub fn previews(
+            states: &[ResidentGame],
+            turns: &[ResidentTurn],
+            scores: DisjointSlice<i64>,
+        ) {
+            previews_for::<false>(states, turns, scores, thread::index_1d());
+        }
+
+        #[launch_contract(domain = 1, block = (32, 1, 1))]
+        #[kernel]
+        pub fn previews_master(
+            states: &[ResidentGame],
+            turns: &[ResidentTurn],
+            scores: DisjointSlice<i64>,
+        ) {
+            previews_for::<true>(states, turns, scores, thread::index_1d());
+        }
+
+        fn previews_for<const LOW: bool>(
+            states: &[ResidentGame],
+            turns: &[ResidentTurn],
+            mut scores: DisjointSlice<i64>,
+            index: ThreadIndex<'_>,
+        ) {
+            let slot = index.get();
+            let game = slot / PREVIEW_LANES;
+            if let (Some(state), Some(turn), Some(score)) =
+                (states.get(game), turns.get(game), scores.get_mut(index))
+            {
+                *score = score_resident_preview::<LOW>(state, turn, slot % PREVIEW_LANES);
+            }
+        }
+
+        #[launch_contract(domain = 1, block = (32, 1, 1))]
+        #[kernel]
+        pub fn commit(
+            mut states: DisjointSlice<ResidentGame>,
+            turns: &[ResidentTurn],
+            scores: &[i64],
+        ) {
+            let index = thread::index_1d();
+            let slot = index.get();
+            let first = slot * PREVIEW_LANES;
+            if let (Some(state), Some(turn), Some(ranks)) = (
+                states.get_mut(index),
+                turns.get(slot),
+                scores.get(first..first + PREVIEW_LANES),
+            ) {
+                commit_resident_turn(state, turn, ranks);
+            }
+        }
+    }
+
+    pub(super) fn staged(
+        config: &sweep::Config,
+        initial: &[ResidentGame],
+    ) -> Result<Vec<ResidentGame>, Box<dyn Error + Send + Sync>> {
+        use twentyg_engine::policy::resident_pending;
+
+        const CHECK_INTERVAL: usize = 32;
+        const MAX_TURNS: usize = 2048;
+        let context = CudaContext::new(0)?;
+        let stream = context.new_stream()?;
+        let module = unsafe { kernels::load(&context)? };
+        let mut results = Vec::with_capacity(config.seeds.len());
+        let stamps = [
+            context.new_event()?,
+            context.new_event()?,
+            context.new_event()?,
+            context.new_event()?,
+        ];
+        let mut totals = [0.0; 3];
+        let mut samples = 0;
+        let mut turns_played = 0;
+        let master = config.mode == twentyg_engine::Mode::Master;
+        for (group, initial) in config
+            .seeds
+            .chunks(config.group)
+            .zip(initial.chunks(config.group))
+        {
+            let seeds = DeviceBuffer::from_host(&stream, group)?;
+            let mut states = DeviceBuffer::from_host(&stream, initial)?;
+            let mut turns = DeviceBuffer::<ResidentTurn>::zeroed(&stream, group.len())?;
+            let mut scores = DeviceBuffer::<i64>::zeroed(&stream, group.len() * PREVIEW_LANES)?;
+            let game_blocks = u32::try_from(group.len())?.div_ceil(RACE_THREADS);
+            let preview_blocks = u32::try_from(scores.len())?.div_ceil(RACE_THREADS);
+            let game_launch = LaunchConfig1D::new(game_blocks, RACE_THREADS, 0);
+            let preview_launch = LaunchConfig1D::new(preview_blocks, RACE_THREADS, 0);
+            let prepared = if master {
+                None
+            } else {
+                Some((
+                    module.prepare_prepare_turn(game_launch)?,
+                    module.prepare_previews(preview_launch)?,
+                ))
+            };
+            let prepared_master = if master {
+                Some((
+                    module.prepare_prepare_master(game_launch)?,
+                    module.prepare_previews_master(preview_launch)?,
+                ))
+            } else {
+                None
+            };
+            let commit =
+                module.prepare_commit(LaunchConfig1D::new(game_blocks, RACE_THREADS, 0))?;
+            let mut current = Vec::new();
+            for _ in (0..MAX_TURNS).step_by(CHECK_INTERVAL) {
+                for turn in 0..CHECK_INTERVAL {
+                    if turn == 0 {
+                        stamps[0].record(&stream)?;
+                    }
+                    if let Some((prepare, _)) = &prepared_master {
+                        module.prepare_master(&stream, prepare, &seeds, &mut states, &mut turns)?;
+                    } else if let Some((prepare, _)) = &prepared {
+                        module.prepare_turn(&stream, prepare, &seeds, &mut states, &mut turns)?;
+                    }
+                    if turn == 0 {
+                        stamps[1].record(&stream)?;
+                    }
+                    if let Some((_, previews)) = &prepared_master {
+                        module.previews_master(&stream, previews, &states, &turns, &mut scores)?;
+                    } else if let Some((_, previews)) = &prepared {
+                        module.previews(&stream, previews, &states, &turns, &mut scores)?;
+                    }
+                    if turn == 0 {
+                        stamps[2].record(&stream)?;
+                    }
+                    module.commit(&stream, &commit, &mut states, &turns, &scores)?;
+                    if turn == 0 {
+                        stamps[3].record(&stream)?;
+                    }
+                }
+                current = states.to_host_vec(&stream)?;
+                for (total, pair) in totals.iter_mut().zip(stamps.windows(2)) {
+                    *total += f64::from(pair[0].elapsed_time(&pair[1])?);
+                }
+                samples += 1;
+                turns_played += CHECK_INTERVAL;
+                if !current.iter().any(resident_pending) {
+                    break;
+                }
+            }
+            results.extend(current);
+        }
+        let [prepare, previews, commit] = totals.map(|total| total / f64::from(samples));
+        eprintln!(
+            "Device means over {samples} sampled turns: prepare {prepare:.3}ms, previews {previews:.3}ms, commit {commit:.3}ms; {turns_played} turns launched",
+        );
+        Ok(results)
     }
 
     pub(super) fn resident(

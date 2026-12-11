@@ -44,7 +44,14 @@ pub(super) fn run(args: &[String]) -> Result<(), BenchError> {
         [first, group, verification]
             if matches!(
                 verification.as_str(),
-                "verify" | "compare" | "cpu" | "gpu" | "resident" | "resident-verify"
+                "verify"
+                    | "compare"
+                    | "cpu"
+                    | "gpu"
+                    | "resident"
+                    | "resident-verify"
+                    | "staged"
+                    | "staged-verify"
             ) =>
         {
             (first.parse()?, group.parse()?, verification.as_str())
@@ -54,7 +61,8 @@ pub(super) fn run(args: &[String]) -> Result<(), BenchError> {
     if count == 0 || group == 0 || first.checked_add(count).is_none_or(|end| end > 65536) {
         return Err(usage().into());
     }
-    let resident = matches!(verification, "resident" | "resident-verify");
+    let staged = matches!(verification, "staged" | "staged-verify");
+    let resident = staged || matches!(verification, "resident" | "resident-verify");
     if (resident || verification == "gpu") && !cfg!(feature = "gpu") {
         return Err("rebuild with --features gpu to run the CUDA backend".into());
     }
@@ -92,7 +100,7 @@ pub(super) fn run(args: &[String]) -> Result<(), BenchError> {
         None
     };
 
-    let cpu = if !matches!(verification, "gpu" | "resident") {
+    let cpu = if !matches!(verification, "gpu" | "resident" | "staged") {
         let run = cpu_games(&config, tuning)?;
         report("Compact CPU", &run);
         if let Some(expected) = &reference {
@@ -108,12 +116,14 @@ pub(super) fn run(args: &[String]) -> Result<(), BenchError> {
         cpu.unwrap().results
     } else {
         let run = if resident {
-            resident_games(&config, tuning)?
+            resident_games(&config, tuning, staged)?
         } else {
             super::gpu::games(&config)?
         };
         report(
-            if resident {
+            if staged {
+                "Staged GPU"
+            } else if resident {
                 "Resident GPU"
             } else {
                 "Batched GPU"
@@ -146,20 +156,28 @@ pub(super) fn run(args: &[String]) -> Result<(), BenchError> {
 }
 
 fn usage() -> &'static str {
-    "Usage: twentyg-cuda-benchmark sweep <20g|master> <games> [offset [games-in-flight [verify|compare|cpu|gpu|resident|resident-verify]]]"
+    "Usage: twentyg-cuda-benchmark sweep <20g|master> <games> [offset [games-in-flight [verify|compare|cpu|gpu|resident|resident-verify|staged|staged-verify]]]"
 }
 
 #[cfg(feature = "gpu")]
-fn resident_games(config: &Config, tuning: RaceTuning) -> Result<Run, BenchError> {
-    use twentyg_engine::policy::{resident_result, start_resident};
+fn resident_games(config: &Config, tuning: RaceTuning, staged: bool) -> Result<Run, BenchError> {
+    use twentyg_engine::policy::{resident_result, start_resident, start_staged};
 
     let start = Instant::now();
-    let initial: Vec<_> = config
-        .seeds
-        .par_iter()
-        .map(|&seed| start_resident(config.mode, seed))
-        .collect();
-    let states = super::gpu::resident(config, &initial)?;
+    let initial: Vec<_> = if staged {
+        vec![start_staged(config.mode); config.seeds.len()]
+    } else {
+        config
+            .seeds
+            .par_iter()
+            .map(|&seed| start_resident(config.mode, seed))
+            .collect()
+    };
+    let states = if staged {
+        super::gpu::staged(config, &initial)?
+    } else {
+        super::gpu::resident(config, &initial)?
+    };
     let results: Vec<_> = config
         .seeds
         .par_iter()
