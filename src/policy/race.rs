@@ -24,6 +24,9 @@ pub struct RaceTuning {
     stop_cost: u16,
     finish_clear_cost: u16,
     stack_surface: bool,
+    midgame_clear_cost: u16,
+    late_clear_cost: u16,
+    midgame_stack_pct: u16,
 }
 
 impl Default for RaceTuning {
@@ -43,6 +46,9 @@ impl RaceTuning {
                 stop_cost: 180,
                 finish_clear_cost: 180,
                 stack_surface: true,
+                midgame_clear_cost: 300,
+                late_clear_cost: 540,
+                midgame_stack_pct: 50,
                 ..Self::default()
             },
         }
@@ -57,6 +63,9 @@ impl RaceTuning {
             stop_cost: 0,
             finish_clear_cost: 0,
             stack_surface: false,
+            midgame_clear_cost: 0,
+            late_clear_cost: 0,
+            midgame_stack_pct: 100,
         }
     }
 
@@ -465,8 +474,16 @@ fn race_value(origin: &Game<'_>, after: &Game<'_>, prior: u16, tuning: RaceTunin
         && stage == 2
         && origin.score >= target
         && origin.gm_checks == 3;
+    let midgame = (300..500).contains(&prior);
     if lines > 0 && after.level < 999 {
-        value -= i64::from(tuning.clear_cost);
+        let clear_cost = if midgame && tuning.midgame_clear_cost != 0 {
+            tuning.midgame_clear_cost
+        } else if prior >= 500 && tuning.late_clear_cost != 0 {
+            tuning.late_clear_cost
+        } else {
+            tuning.clear_cost
+        };
+        value -= i64::from(clear_cost);
         if gm_score_secured {
             value -= i64::from(tuning.finish_clear_cost);
         }
@@ -509,8 +526,13 @@ fn race_value(origin: &Game<'_>, after: &Game<'_>, prior: u16, tuning: RaceTunin
             }
             // Each row of stack saves less time when a drop moves several rows per frame.
             let rows_per_drop = u32::from((origin.mode.gravity(origin.level) / ONE_ROW).max(1));
-            value +=
+            let bonus =
                 i64::from(tuning.stack) * i64::from(surface.min(90)) / i64::from(9 * rows_per_drop);
+            value += if midgame {
+                bonus * i64::from(tuning.midgame_stack_pct) / 100
+            } else {
+                bonus
+            };
         } else {
             let height = board
                 .iter()
