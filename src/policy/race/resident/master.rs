@@ -1,5 +1,7 @@
 //! Fixed-size breadth-first search for the Master policy before 20G.
 
+use core::mem::MaybeUninit;
+
 #[cfg(test)]
 use super::super::forecast;
 use super::compact20g::{self, OUTPUT_WORDS};
@@ -62,21 +64,20 @@ impl Node {
             | (u64::from(self.source) << 59)
     }
 
-    fn unpack(word: u64, roots: &[Root]) -> Self {
+    fn unpack(word: u64, kind: Piece, roots: &[Root]) -> Self {
         let buttons = (word & ((1 << 28) - 1)) as u32;
         let source = ((word >> 59) & 15) as u8;
         let depth = ((word >> 56) & 7) as u8;
-        let root = roots[usize::from(source)];
         Self {
             motion: Root {
                 piece: FallingPiece {
-                    kind: root.piece.kind,
+                    kind,
                     x: ((word >> 28) & 15) as i8 - 3,
                     y: ((word >> 32) & 31) as i8 - 1,
                     rotation: ((word >> 37) & 3) as u8,
                 },
                 input: if depth == 0 {
-                    root.input
+                    roots[usize::from(source)].input
                 } else {
                     decode((buttons >> ((depth - 1) * 4)) as u8 & 15)
                 },
@@ -275,7 +276,7 @@ impl Physics {
 }
 
 struct Queue {
-    nodes: [u64; MAX_NODES],
+    nodes: [MaybeUninit<u64>; MAX_NODES],
     seen: [u32; POSES],
     read: usize,
     end: usize,
@@ -292,19 +293,20 @@ impl Queue {
                 return None;
             }
             *visited |= bit;
-            self.nodes[self.end % MAX_NODES] = node.pack();
+            self.nodes[self.end % MAX_NODES].write(node.pack());
             self.end += 1;
         }
         Some(())
     }
 
-    fn next(&mut self, roots: &[Root]) -> Option<Node> {
+    fn next(&mut self, kind: Piece, roots: &[Root]) -> Option<Node> {
         if self.read == self.end {
             return None;
         }
-        let node = Node::unpack(self.nodes[self.read % MAX_NODES], roots);
+        // Enqueue writes the slot before advancing end and never overwrites an unread slot.
+        let word = unsafe { self.nodes[self.read % MAX_NODES].assume_init() };
         self.read += 1;
-        Some(node)
+        Some(Node::unpack(word, kind, roots))
     }
 }
 
@@ -319,7 +321,7 @@ pub(super) fn search(
     let kind = roots.first()?.piece.kind;
     let mut physics = Physics::new(origin, kind);
     let mut queue = Queue {
-        nodes: [0; MAX_NODES],
+        nodes: [MaybeUninit::uninit(); MAX_NODES],
         seen: [0; POSES],
         read: 0,
         end: 0,
@@ -335,7 +337,7 @@ pub(super) fn search(
             source: index as u8,
         })?;
     }
-    while let Some(node) = queue.next(roots) {
+    while let Some(node) = queue.next(kind, roots) {
         let previous = node.motion.input;
         let clockwise = if previous.has(Input::A) { 3 } else { 1 };
         let position = node.motion.piece;
