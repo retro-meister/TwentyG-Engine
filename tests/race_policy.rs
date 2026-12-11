@@ -5,8 +5,8 @@ use twentyg_engine::{Game, Grade, Mode, Phase};
 fn ranked_replays_survive_the_staff_roll() {
     for (mode, seed, ranked, roll) in [
         // This GM previously topped out during the roll.
-        (Mode::Master, 59984, 0xf5731fbbc39a2e80, 0xe7fe8369abcd9b61),
-        (Mode::Master, 63096, 0xaf7408b081c4fc97, 0xe9e50de89891b209),
+        (Mode::Master, 59984, 0x7d418cfe8decc34f, 0x1ad33dca7a45ac49),
+        (Mode::Master, 36294, 0xbe6d309f0cab4ce3, 0x3f767d5d736fce9b),
         (Mode::TwentyG, 45162, 0x3f75d0763be119fd, 0x37d31bee1f300e85),
     ] {
         let mut game = Game::seeded(mode, seed);

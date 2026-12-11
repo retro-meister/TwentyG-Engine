@@ -8,6 +8,7 @@ pub(super) struct CheckpointWeights {
     points: i64,
     urgency_cap: u32,
     clear_bonus: [i32; 5],
+    height_limit: i32,
     danger_height: i32,
     danger_cost: i32,
 }
@@ -16,13 +17,21 @@ const EARLY_CHECKPOINTS: CheckpointWeights = CheckpointWeights {
     points: 75,
     urgency_cap: 6,
     clear_bonus: [0, -45, 0, 115, 525],
+    height_limit: 10,
     danger_height: 12,
     danger_cost: 230,
+};
+// A high, playable surface shortens drops during the slow opening of Master.
+const MASTER_OPENING: CheckpointWeights = CheckpointWeights {
+    height_limit: 15,
+    danger_height: 17,
+    ..EARLY_CHECKPOINTS
 };
 const FINAL_CHECKPOINT: CheckpointWeights = CheckpointWeights {
     points: 95,
     urgency_cap: 8,
     clear_bonus: [0, -10, 0, 115, 510],
+    height_limit: 10,
     danger_height: 13,
     danger_cost: 250,
 };
@@ -148,7 +157,11 @@ pub(crate) fn race_value(
     let lines = i32::from(after.level - prior);
     let stage = usize::from(prior >= 300) + usize::from(prior >= 500);
     let (level, target, _) = GM_CHECKPOINTS[stage];
-    let weights = if stage == 2 {
+    // Give the bot time to lower the stack before gravity reaches 1G at 251.
+    let opening = origin.mode == Mode::Master && prior < 240;
+    let weights = if opening {
+        &MASTER_OPENING
+    } else if stage == 2 {
         &FINAL_CHECKPOINT
     } else {
         &EARLY_CHECKPOINTS
@@ -157,6 +170,13 @@ pub(crate) fn race_value(
     let needed = deficit / u32::from(level.saturating_sub(origin.level).max(1));
     let board = after.field.rows;
     let mut value = i64::from(board_value(board, lines, Some(weights)));
+    if opening {
+        // Keep the spawn columns open even when the sides are stacked high.
+        for (row, cells) in board[..6].iter().enumerate() {
+            let occupied = (cells & 0b0001111000).count_ones();
+            value -= 45 * (6 - row as i64) * i64::from(occupied);
+        }
+    }
     let elapsed = i64::from(after.clock_frames - origin.clock_frames);
     value += i64::from(tuning.tempo) * (40 * i64::from(lines) - elapsed);
     let gm_score_secured = tuning.finish_clear_cost != 0
@@ -202,8 +222,6 @@ pub(crate) fn race_value(
         };
         value += if passed { 4_000 } else { -4_000 };
     }
-    // A moderately high surface shortens soft drops in Master. The existing
-    // high-stack and hole penalties still apply as it approaches the spawn area.
     if origin.mode == Mode::Master && origin.level < 500 {
         // Summing the column heights rewards a surface where several pieces can land.
         let mut covered = 0;
@@ -214,8 +232,13 @@ pub(crate) fn race_value(
         }
         // Each row of stack saves less time when a drop moves several rows per frame.
         let rows_per_drop = u32::from((origin.mode.gravity(origin.level) / ONE_ROW).max(1));
-        let bonus =
-            i64::from(tuning.stack) * i64::from(surface.min(90)) / i64::from(9 * rows_per_drop);
+        // Cap the rewarded average column height at 14 rows, then 9.
+        let (weight, cap) = if opening {
+            (420, 140)
+        } else {
+            (tuning.stack, 90)
+        };
+        let bonus = i64::from(weight) * i64::from(surface.min(cap)) / i64::from(9 * rows_per_drop);
         value += if midgame {
             bonus * i64::from(tuning.midgame_stack_pct) / 100
         } else {
@@ -311,7 +334,7 @@ pub(super) fn board_value(board: Board, lines: i32, weights: Option<&CheckpointW
         }
         let checkpoint = weights.clear_bonus[lines as usize]
             - 60 * holes
-            - 28 * (tallest - 10).max(0).pow(2)
+            - 28 * (tallest - weights.height_limit).max(0).pow(2)
             - weights.danger_cost * (tallest - weights.danger_height).max(0).pow(2)
             + well_setup;
         return base + checkpoint;
