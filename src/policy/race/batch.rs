@@ -4,7 +4,7 @@ use super::{
     Choice, Entry, Landing, RaceTuning, compact20g, entry_spawns, evaluate_state, forecast,
     landing_state, landings, query_input, shortlist, spawn,
 };
-use crate::policy::{Bot, Evaluation};
+use crate::policy::Bot;
 use crate::{Game, Grade, Input, Mode, State};
 use compact20g::{Answer, Query};
 
@@ -38,9 +38,9 @@ pub(super) fn finished(game: &Game<'_>) -> bool {
     game.level >= 999 || matches!(game.state, State::Finished)
 }
 
-pub fn race_reference(mode: Mode, seed: u16, tuning: RaceTuning) -> RaceResult {
+pub fn race_reference(mode: Mode, seed: u16) -> RaceResult {
     let mut game = Game::seeded(mode, seed);
-    let mut bot = Bot::new(Evaluation::Race(tuning));
+    let mut bot = Bot::default();
     let mut digest = OFFSET;
     while !finished(&game) {
         let input = bot.input(&game);
@@ -78,7 +78,7 @@ impl RaceRun {
             game: Game::seeded(mode, seed),
             digest: OFFSET,
             tuning,
-            cpu: Bot::new(Evaluation::Race(tuning)),
+            cpu: Bot::default(),
             pending: Pending::Start,
             queries: Vec::with_capacity(7),
             fallbacks: 0,
@@ -355,7 +355,7 @@ mod tests {
         run.game = position();
         let actual = complete(run);
         let mut game = position();
-        let mut bot = Bot::new(Evaluation::Race(tuning));
+        let mut bot = Bot::default();
         let mut digest = OFFSET;
         while !finished(&game) {
             let input = bot.input(&game);
@@ -376,7 +376,7 @@ mod tests {
             let tuning = RaceTuning::for_mode(mode);
             assert_eq!(
                 complete(RaceRun::new(mode, seed, tuning)),
-                race_reference(mode, seed, tuning)
+                race_reference(mode, seed)
             );
         }
     }

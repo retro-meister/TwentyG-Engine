@@ -133,7 +133,7 @@ fn restore_turn(memory: &ResidentGame, turn: &ResidentTurn) -> Game<'static> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::policy::{RaceTuning, race_reference, resident_result};
+    use crate::policy::{race_reference, resident_result};
 
     #[test]
     fn staged_turns_match_reference_runs() {
@@ -170,7 +170,7 @@ mod tests {
             }
             assert_eq!(
                 resident_result(seed, &memory),
-                Some(race_reference(mode, seed, RaceTuning::for_mode(mode)))
+                Some(race_reference(mode, seed))
             );
         }
     }

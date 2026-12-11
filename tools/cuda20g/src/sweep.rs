@@ -107,7 +107,7 @@ pub(super) fn run(args: &[String]) -> Result<(), BenchError> {
         let results: Vec<_> = config
             .seeds
             .par_iter()
-            .map(|&seed| race_reference(mode, seed, tuning))
+            .map(|&seed| race_reference(mode, seed))
             .collect();
         eprintln!(
             "Frame CPU: {:.2} games/s ({:.3}s)",
@@ -134,8 +134,8 @@ pub(super) fn run(args: &[String]) -> Result<(), BenchError> {
     let gpu = match backend {
         Backend::Cpu => None,
         Backend::Batched => Some(("Batched GPU", super::gpu::games(&config)?)),
-        Backend::Resident => Some(("Resident GPU", resident_games(&config, tuning, false)?)),
-        Backend::Staged => Some(("Staged GPU", resident_games(&config, tuning, true)?)),
+        Backend::Resident => Some(("Resident GPU", resident_games(&config, false)?)),
+        Backend::Staged => Some(("Staged GPU", resident_games(&config, true)?)),
     };
     #[cfg(feature = "gpu")]
     let results = if let Some((label, run)) = gpu {
@@ -172,7 +172,7 @@ fn usage() -> &'static str {
 }
 
 #[cfg(feature = "gpu")]
-fn resident_games(config: &Config, tuning: RaceTuning, staged: bool) -> Result<Run, BenchError> {
+fn resident_games(config: &Config, staged: bool) -> Result<Run, BenchError> {
     use twentyg_engine::policy::{resident_result, start_resident, start_staged};
 
     let start = Instant::now();
@@ -196,7 +196,7 @@ fn resident_games(config: &Config, tuning: RaceTuning, staged: bool) -> Result<R
         .zip(&states)
         .map(|(&seed, state)| match resident_result(seed, state) {
             Some(result) => (result, false),
-            None => (race_reference(config.mode, seed, tuning), true),
+            None => (race_reference(config.mode, seed), true),
         })
         .collect();
     let fallbacks = results.iter().filter(|(_, fallback)| *fallback).count() as u32;

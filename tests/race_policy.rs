@@ -1,4 +1,4 @@
-use twentyg_engine::policy::{Bot, Evaluation, RaceTuning};
+use twentyg_engine::policy::Bot;
 use twentyg_engine::{Game, Grade, Mode, Phase};
 
 #[test]
@@ -8,7 +8,7 @@ fn record_runs_survive_the_staff_roll() {
         (Mode::TwentyG, 45162, 0x3f75d0763be119fd, 0x7182c377306dffc4),
     ] {
         let mut game = Game::seeded(mode, seed);
-        let mut bot = Bot::new(Evaluation::Race(RaceTuning::for_mode(mode)));
+        let mut bot = Bot::default();
         let mut digests = [0xcbf29ce484222325u64; 2];
         let mut roll_frames = 0;
         loop {

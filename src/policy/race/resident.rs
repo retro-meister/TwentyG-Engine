@@ -5,7 +5,7 @@ use super::compact20g::{self, INPUT_WORDS, MAX_SPAWNS, OUTPUT_WORDS, OVERFLOW};
 use super::{
     Entry, RaceResult, RaceTuning, finish_score, landing_state, query_input, race_value, spawn,
 };
-use crate::policy::{Bot, Evaluation, settle_landing};
+use crate::policy::{Bot, settle_landing};
 use crate::{ENTRY_DELAY, Field, Game, Grade, Input, Mode, Piece, PieceStream, Randomizer, State};
 
 mod master;
@@ -31,7 +31,7 @@ pub fn start_resident(mode: Mode, seed: u16) -> ResidentGame {
     let mut memory = [0; 21];
     if mode == Mode::Master {
         let mut game = Game::seeded(mode, seed);
-        let mut bot = Bot::new(Evaluation::Race(RaceTuning::for_mode(mode)));
+        let mut bot = Bot::default();
         let mut digest = OFFSET;
         while !finished(&game)
             && !(game.level >= 500 && matches!(game.state, State::EntryDelay(ENTRY_DELAY)))
@@ -81,7 +81,7 @@ fn enter_turn<const LOW: bool>(
     tuning: RaceTuning,
 ) -> Option<()> {
     if matches!(game.state, State::EntryDelay(ENTRY_DELAY)) {
-        let (_, entry) = best_entry::<LOW>(game, tuning, false)?;
+        let (_, entry) = best_entry::<LOW>(game, tuning)?;
         while matches!(
             game.state,
             State::EntryDelay(_) | State::EntryEnd | State::Spawn
@@ -108,7 +108,6 @@ fn play_placement(game: &mut Game<'_>, digest: &mut u64, path: &[u8]) {
 pub(super) fn best_entry<const LOW: bool>(
     game: &Game<'_>,
     tuning: RaceTuning,
-    leaf: bool,
 ) -> Option<(i64, Entry)> {
     let mut roots = [[0; INPUT_WORDS]; MAX_SPAWNS];
     let mut sources: [Option<(Game<'static>, Entry)>; MAX_SPAWNS] = core::array::from_fn(|_| None);
@@ -141,7 +140,7 @@ pub(super) fn best_entry<const LOW: bool>(
         for &record in &moves[..len] {
             let (word, soft, source) = master::metadata(record);
             let (active, entry) = sources[source].as_ref()?;
-            let value = entry_score(game, active, word, soft, tuning, leaf)?;
+            let value = entry_score(game, active, word, soft, tuning)?;
             if value >= best.0 {
                 best = (value, *entry);
             }
@@ -157,7 +156,7 @@ pub(super) fn best_entry<const LOW: bool>(
     for &word in &answer[1..1 + answer[0] as usize] {
         let source = ((word >> 12) & 15) as usize;
         let (active, entry) = sources[source].as_ref()?;
-        let value = entry_score(game, active, word & !0xf000, 1, tuning, leaf)?;
+        let value = entry_score(game, active, word & !0xf000, 1, tuning)?;
         // The entry planner keeps the last tied move.
         if value >= best.0 {
             best = (value, *entry);
@@ -189,18 +188,11 @@ fn entry_score(
     word: u32,
     soft: u8,
     tuning: RaceTuning,
-    leaf: bool,
 ) -> Option<i64> {
     let mut after = landing_state(active, word)?;
     after.soft_drop_frames = soft;
     settle_landing(&mut after);
-    let value = race_value(origin, &after, active.level, tuning);
-    let bonus = if leaf {
-        crate::policy::value::leaf_bonus(&after)
-    } else {
-        0
-    };
-    Some(value + bonus)
+    Some(race_value(origin, &after, active.level, tuning))
 }
 
 fn rate(
@@ -210,7 +202,7 @@ fn rate(
     soft: u8,
     tuning: RaceTuning,
 ) -> Option<i64> {
-    entry_score(origin, active, word, soft, tuning, false)
+    entry_score(origin, active, word, soft, tuning)
 }
 
 fn move_state(record: u64) -> (u32, u8) {
@@ -276,46 +268,7 @@ fn preview_value<const LOW: bool>(
     if let Some(score) = finish_score(&after, value, tuning) {
         return Some(score);
     }
-    if cfg!(feature = "entry-preview") {
-        return super::entry_preview(&after, value, tuning);
-    }
-    let Some(preview) = spawn(&after, Entry::default()) else {
-        return Some(-500_000 + value);
-    };
-    if LOW && preview.mode.gravity(preview.level) < 20 * crate::ONE_ROW {
-        let mut moves = [0; master::MAX_LANDINGS];
-        let len = master::search(
-            &preview,
-            &[master::Root::from_game(&preview)?],
-            false,
-            &mut moves,
-        )?;
-        let mut future = i64::MIN;
-        for &record in &moves[..len] {
-            let (word, soft) = move_state(record);
-            future = future.max(rate(&after, &preview, word, soft, tuning)?);
-        }
-        return Some(if len == 0 {
-            -500_000
-        } else {
-            2 * value + 3 * future
-        });
-    }
-    let mut reply = [0; OUTPUT_WORDS];
-    compact20g::search(&query_input(&preview)?, &mut reply);
-    if reply[0] == OVERFLOW {
-        return None;
-    }
-    let len = reply[0] as usize;
-    let mut future = i64::MIN;
-    for &word in &reply[1..1 + len] {
-        future = future.max(rate(&after, &preview, word, 1, tuning)?);
-    }
-    Some(if len == 0 {
-        -500_000
-    } else {
-        2 * value + 3 * future
-    })
+    super::entry_preview(&after, value, tuning)
 }
 
 fn choose_placement(game: &Game<'_>, tuning: RaceTuning) -> Option<([u8; 11], usize)> {
@@ -476,7 +429,7 @@ mod tests {
             }
             assert_eq!(
                 resident_result(seed, &resident),
-                Some(race_reference(mode, seed, RaceTuning::for_mode(mode)))
+                Some(race_reference(mode, seed))
             );
         }
     }

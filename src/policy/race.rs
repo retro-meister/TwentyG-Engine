@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use super::compact20g::{self, INPUT_WORDS, OUTPUT_WORDS};
-use super::{CheckpointTuning, board_value, forecast, settle_landing};
+use super::{EARLY_CHECKPOINTS, FINAL_CHECKPOINT, board_value, forecast, settle_landing};
 use crate::{DAS_DELAY, FULL_ROW, GM_CHECKPOINTS, Game, Grade, Input, Mode, ONE_ROW, Piece, State};
 
 mod batch;
@@ -16,13 +16,11 @@ pub use resident::{
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RaceTuning {
-    checkpoint: CheckpointTuning,
     tempo: u16,
     stack: u16,
     clear_cost: u16,
     stop_cost: u16,
     finish_clear_cost: u16,
-    stack_surface: bool,
     midgame_clear_cost: u16,
     late_clear_cost: u16,
     midgame_stack_pct: u16,
@@ -30,7 +28,16 @@ pub struct RaceTuning {
 
 impl Default for RaceTuning {
     fn default() -> Self {
-        Self::new(CheckpointTuning::default(), 5, 60).with_time_attack(240, 150)
+        Self {
+            tempo: 5,
+            stack: 60,
+            clear_cost: 240,
+            stop_cost: 150,
+            finish_clear_cost: 0,
+            midgame_clear_cost: 0,
+            late_clear_cost: 0,
+            midgame_stack_pct: 100,
+        }
     }
 }
 
@@ -44,35 +51,12 @@ impl RaceTuning {
                 clear_cost: 420,
                 stop_cost: 180,
                 finish_clear_cost: 180,
-                stack_surface: true,
                 midgame_clear_cost: 300,
                 late_clear_cost: 540,
                 midgame_stack_pct: 50,
                 ..Self::default()
             },
         }
-    }
-
-    pub fn new(checkpoint: CheckpointTuning, tempo: u16, stack: u16) -> Self {
-        Self {
-            checkpoint,
-            tempo,
-            stack,
-            clear_cost: 0,
-            stop_cost: 0,
-            finish_clear_cost: 0,
-            stack_surface: false,
-            midgame_clear_cost: 0,
-            late_clear_cost: 0,
-            midgame_stack_pct: 100,
-        }
-    }
-
-    /// Add evaluation costs for a clear animation and an unprepared level stop.
-    pub fn with_time_attack(mut self, clear_cost: u16, stop_cost: u16) -> Self {
-        self.clear_cost = clear_cost;
-        self.stop_cost = stop_cost;
-        self
     }
 }
 
@@ -152,20 +136,8 @@ fn choose_move(choices: Vec<Choice>, tuning: RaceTuning) -> Vec<Input> {
                 return choice.inputs;
             }
             score
-        } else if cfg!(feature = "entry-preview") {
-            cpu_entry_preview(&choice.after, choice.value, tuning)
-        } else if let Some(preview) = spawn(&choice.after, Entry::default()) {
-            let future = landings(
-                [(preview, Entry::default())],
-                movement_depth(&choice.after),
-                false,
-            )
-            .into_iter()
-            .map(|landing| evaluate(&choice.after, landing, tuning).value)
-            .max();
-            future.map_or(-500_000, |value| 2 * choice.value + 3 * value)
         } else {
-            -500_000 + choice.value
+            cpu_entry_preview(&choice.after, choice.value, tuning)
         };
         if best.as_ref().is_none_or(|(previous, _)| score > *previous) {
             best = Some((score, choice.inputs));
@@ -182,16 +154,13 @@ fn cpu_entry_preview(after: &Game<'_>, immediate: i64, tuning: RaceTuning) -> i6
 fn reference_entry_preview(after: &Game<'_>, immediate: i64, tuning: RaceTuning) -> i64 {
     let future = landings(entry_spawns(after), movement_depth(after), false)
         .into_iter()
-        .map(|landing| {
-            let leaf = evaluate(after, landing, tuning);
-            leaf.value + super::value::leaf_bonus(&leaf.after)
-        })
+        .map(|landing| evaluate(after, landing, tuning).value)
         .max();
     future.map_or(-500_000 + immediate, |value| 2 * immediate + 3 * value)
 }
 
 fn entry_preview(after: &Game<'_>, immediate: i64, tuning: RaceTuning) -> Option<i64> {
-    let (future, _) = resident::best_entry::<true>(after, tuning, true)?;
+    let (future, _) = resident::best_entry::<true>(after, tuning)?;
     Some(if future == i64::MIN {
         -500_000 + immediate
     } else {
@@ -202,8 +171,8 @@ fn entry_preview(after: &Game<'_>, immediate: i64, tuning: RaceTuning) -> Option
 // Wider entry previews improved record-paced 20G finishes in the full seed sweep.
 const fn shortlist_size(mode: Mode) -> usize {
     match mode {
-        Mode::TwentyG if cfg!(feature = "entry-preview") && !cfg!(feature = "learned-value") => 15,
-        _ => 7,
+        Mode::TwentyG => 15,
+        Mode::Master => 7,
     }
 }
 
@@ -514,19 +483,14 @@ fn race_value(origin: &Game<'_>, after: &Game<'_>, prior: u16, tuning: RaceTunin
     let stage = usize::from(prior >= 300) + usize::from(prior >= 500);
     let (level, target, _) = GM_CHECKPOINTS[stage];
     let weights = if stage == 2 {
-        &tuning.checkpoint.late
+        &FINAL_CHECKPOINT
     } else {
-        &tuning.checkpoint.early
+        &EARLY_CHECKPOINTS
     };
     let deficit = target.saturating_sub(origin.score);
     let needed = deficit / u32::from(level.saturating_sub(origin.level).max(1));
-    let pressure = if tuning.checkpoint.relax_below == 0 {
-        100
-    } else {
-        (100 * needed / u32::from(tuning.checkpoint.relax_below)).min(100) as i32
-    };
     let board = after.field.rows;
-    let mut value = i64::from(board_value(board, lines, Some((weights, pressure))));
+    let mut value = i64::from(board_value(board, lines, Some(weights)));
     let elapsed = i64::from(after.clock_frames - origin.clock_frames);
     value += i64::from(tuning.tempo) * (40 * i64::from(lines) - elapsed);
     let gm_score_secured = tuning.finish_clear_cost != 0
@@ -561,9 +525,8 @@ fn race_value(origin: &Game<'_>, after: &Game<'_>, prior: u16, tuning: RaceTunin
     }
     if !gm_score_secured {
         let urgency = i64::from((needed / 20).clamp(1, weights.urgency_cap));
-        value +=
-            i64::from(after.score - origin.score) * weights.points * urgency * i64::from(pressure)
-                / ((i64::from(after.level) + 40) * 100);
+        value += i64::from(after.score - origin.score) * weights.points * urgency
+            / (i64::from(after.level) + 40);
     }
     if prior < level && after.level >= level {
         let passed = if stage < 2 {
@@ -576,30 +539,22 @@ fn race_value(origin: &Game<'_>, after: &Game<'_>, prior: u16, tuning: RaceTunin
     // A moderately high surface shortens soft drops in Master. The existing
     // high-stack and hole penalties still apply as it approaches the spawn area.
     if origin.mode == Mode::Master && origin.level < 500 {
-        if tuning.stack_surface {
-            // Summing the column heights rewards a surface where several pieces can land.
-            let mut covered = 0;
-            let mut surface = 0;
-            for row in board {
-                covered |= row;
-                surface += covered.count_ones();
-            }
-            // Each row of stack saves less time when a drop moves several rows per frame.
-            let rows_per_drop = u32::from((origin.mode.gravity(origin.level) / ONE_ROW).max(1));
-            let bonus =
-                i64::from(tuning.stack) * i64::from(surface.min(90)) / i64::from(9 * rows_per_drop);
-            value += if midgame {
-                bonus * i64::from(tuning.midgame_stack_pct) / 100
-            } else {
-                bonus
-            };
-        } else {
-            let height = board
-                .iter()
-                .position(|&row| row != 0)
-                .map_or(0, |row| 20 - row);
-            value += i64::from(tuning.stack) * height.min(10) as i64;
+        // Summing the column heights rewards a surface where several pieces can land.
+        let mut covered = 0;
+        let mut surface = 0;
+        for row in board {
+            covered |= row;
+            surface += covered.count_ones();
         }
+        // Each row of stack saves less time when a drop moves several rows per frame.
+        let rows_per_drop = u32::from((origin.mode.gravity(origin.level) / ONE_ROW).max(1));
+        let bonus =
+            i64::from(tuning.stack) * i64::from(surface.min(90)) / i64::from(9 * rows_per_drop);
+        value += if midgame {
+            bonus * i64::from(tuning.midgame_stack_pct) / 100
+        } else {
+            bonus
+        };
     }
     value
 }
