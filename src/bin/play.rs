@@ -6,6 +6,10 @@ use twentyg_engine::{
     Cell, Ending, Game, HEIGHT, Input, Mode, Observation, Phase, Piece, SPAWN_COLUMN, WIDTH,
 };
 
+#[path = "play/seed.rs"]
+mod seed;
+use seed::{Options, SEED_RANGE, SeedChoice, SeedEditor};
+
 const FRAME_SECONDS: f64 = 1.0 / 59.826_097_856_5;
 const STAGE: Vec2 = vec2(720.0, 808.0);
 const BLOCK: f32 = 28.0;
@@ -14,7 +18,7 @@ const SIDE: f32 = 380.0;
 const SIDE_WIDTH: f32 = 286.0;
 const CONTROLS_Y: f32 = BOARD.y + 184.0;
 const ACTION_Y: f32 = CONTROLS_Y + 182.0;
-const DEMO_SEED: u16 = 11_317;
+const SEED_Y: f32 = ACTION_Y + 68.0;
 const BOT_SPEEDS: [f64; 9] = [0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0];
 const REAL_TIME: usize = 2;
 
@@ -40,6 +44,8 @@ enum Action {
     TogglePlay,
     Restart,
     Select(Mode),
+    SetSeed(u16),
+    Randomize,
 }
 
 struct Session {
@@ -49,6 +55,9 @@ struct Session {
     elapsed: f64,
     pending: Input,
     bot: Option<BotPlayback>,
+    seed: u16,
+    seed_choice: SeedChoice,
+    seed_editor: SeedEditor,
 }
 
 struct BotPlayback {
@@ -58,12 +67,8 @@ struct BotPlayback {
 }
 
 impl Session {
-    fn new(mode: Mode, bot_speed: Option<usize>) -> Self {
-        let seed = if bot_speed.is_some() {
-            DEMO_SEED
-        } else {
-            rand::gen_range(0_u32, 1 << 16) as u16
-        };
+    fn new(mode: Mode, bot_speed: Option<usize>, seed_choice: SeedChoice) -> Self {
+        let seed = seed_choice.draw();
         Self {
             mode,
             game: Game::seeded(mode, seed),
@@ -75,28 +80,52 @@ impl Session {
                 dragging: false,
                 controller: Bot::default(),
             }),
+            seed,
+            seed_choice,
+            seed_editor: SeedEditor::new(seed),
+        }
+    }
+
+    fn reset(&mut self, seed: u16) {
+        self.seed = seed;
+        self.seed_editor = SeedEditor::new(seed);
+        self.game = Game::seeded(self.mode, seed);
+        self.screen = Screen::Ready;
+        if let Some(bot) = &mut self.bot {
+            bot.dragging = false;
+            bot.controller = Bot::default();
         }
     }
 
     fn act(&mut self, action: Action) {
-        let bot_speed = self.bot.as_ref().map(|bot| bot.speed);
         match action {
             Action::TogglePlay => {
                 self.screen = match self.screen {
                     Screen::Ready | Screen::Paused => Screen::Playing,
                     Screen::Playing => Screen::Paused,
                     Screen::Finished => {
-                        *self = Self::new(self.mode, bot_speed);
+                        self.reset(self.seed_choice.draw());
                         Screen::Playing
                     }
                 };
             }
             Action::Restart => {
-                *self = Self::new(self.mode, bot_speed);
+                self.reset(self.seed_choice.draw());
                 self.screen = Screen::Playing;
             }
-            Action::Select(mode) if mode != self.mode => *self = Self::new(mode, bot_speed),
+            Action::Select(mode) if mode != self.mode => {
+                self.mode = mode;
+                self.reset(self.seed);
+            }
             Action::Select(_) => return,
+            Action::SetSeed(seed) => {
+                self.seed_choice = SeedChoice::Fixed(seed);
+                self.reset(seed);
+            }
+            Action::Randomize => {
+                self.seed_choice = SeedChoice::Random;
+                self.reset(self.seed_choice.draw());
+            }
         }
         self.elapsed = 0.0;
         self.pending = Input::Neutral;
@@ -473,6 +502,65 @@ fn draw_sidebar(canvas: &Canvas, observation: Observation, bot: Option<&mut BotP
     }
 }
 
+fn draw_seed_controls(canvas: &Canvas, session: &mut Session) -> Option<Action> {
+    let field = Rect::new(SIDE + 16.0, SEED_Y + 38.0, 107.0, 38.0);
+    let apply = Rect::new(SIDE + 129.0, field.y, 56.0, field.h);
+    let random = Rect::new(SIDE + 191.0, field.y, 79.0, field.h);
+    if is_mouse_button_pressed(MouseButton::Left) {
+        if field.contains(canvas.pointer) {
+            if session.screen == Screen::Playing {
+                session.act(Action::TogglePlay);
+            }
+            session.seed_editor.focus();
+        } else if session.seed_editor.focused && !apply.contains(canvas.pointer) {
+            session.seed_editor = SeedEditor::new(session.seed);
+        }
+    }
+
+    canvas.panel(Rect::new(SIDE, SEED_Y, SIDE_WIDTH, 108.0), PANEL);
+    canvas.text("SEED", SIDE + 16.0, SEED_Y + 25.0, 18, MUTED);
+    canvas.centered(
+        session.seed_choice.label(),
+        SIDE + 230.0,
+        SEED_Y + 25.0,
+        16,
+        MUTED,
+    );
+    let editor = &mut session.seed_editor;
+    canvas.panel(field, WELL);
+    if editor.focused {
+        canvas.outline(field, ACCENT);
+    }
+    let text = if editor.focused && !editor.replace {
+        format!("{}|", editor.text)
+    } else {
+        editor.text.clone()
+    };
+    canvas.text(
+        &text,
+        field.x + 9.0,
+        field.y + 26.0,
+        21,
+        if editor.replace { ACCENT } else { TEXT },
+    );
+    if canvas.button(apply, "Use", editor.focused) {
+        return editor.value().map(Action::SetSeed);
+    }
+    if canvas.button(random, "Random", false) {
+        return Some(Action::Randomize);
+    }
+    if editor.invalid {
+        canvas.text(
+            SEED_RANGE,
+            SIDE + 16.0,
+            SEED_Y + 97.0,
+            16,
+            color_u8!(255, 164, 143, 255),
+        );
+    }
+    None
+}
+
 fn draw(canvas: &Canvas, session: &mut Session) -> Option<Action> {
     let observation = session.game.observe();
     canvas.tile(54.0, 48.0, 15.0, ACCENT);
@@ -493,10 +581,13 @@ fn draw(canvas: &Canvas, session: &mut Session) -> Option<Action> {
     draw_board(canvas, &session.game, observation);
     draw_playfield_hud(canvas, observation);
     draw_sidebar(canvas, observation, session.bot.as_mut());
+    if let Some(seed_action) = draw_seed_controls(canvas, session) {
+        action = Some(seed_action);
+    }
     if session.screen != Screen::Finished {
         match session.game.ending() {
             Some(Ending::Credits { .. }) => {
-                let y = ACTION_Y + 84.0;
+                let y = SEED_Y + 137.0;
                 if observation.phase == Phase::Credits {
                     canvas.text("Top-out · credits continue", SIDE, y, 20, ACCENT);
                 }
@@ -513,7 +604,7 @@ fn draw(canvas: &Canvas, session: &mut Session) -> Option<Action> {
                 );
             }
             Some(Ending::Excellent) => {
-                canvas.text("Excellent · Level 999", SIDE, ACTION_Y + 84.0, 20, ACCENT)
+                canvas.text("Excellent · Level 999", SIDE, SEED_Y + 137.0, 20, ACCENT)
             }
             None => {}
         }
@@ -586,18 +677,6 @@ fn window() -> Conf {
     }
 }
 
-fn bot_mode() -> bool {
-    let mut args = std::env::args().skip(1);
-    match (args.next().as_deref(), args.next()) {
-        (None, _) => false,
-        (Some("--bot"), None) => true,
-        _ => {
-            eprintln!("Usage: play [--bot]");
-            std::process::exit(2);
-        }
-    }
-}
-
 #[macroquad::main(window)]
 async fn main() {
     let seed = SystemTime::now()
@@ -605,15 +684,28 @@ async fn main() {
         .unwrap_or_default();
     rand::srand(seed.as_nanos() as u64);
 
-    let watch_bot = bot_mode();
-    let mut session = Session::new(Mode::Master, watch_bot.then_some(REAL_TIME));
-    if watch_bot {
+    let options = Options::parse(std::env::args().skip(1)).unwrap_or_else(|error| {
+        eprintln!("{error}");
+        std::process::exit(2);
+    });
+    let mut session = Session::new(Mode::Master, options.bot.then_some(REAL_TIME), options.seed);
+    if options.bot {
         session.act(Action::TogglePlay);
     }
     let mut last_frame = get_time();
     loop {
         let now = get_time();
-        let keyboard_action = if is_key_pressed(KeyCode::R) {
+        let keyboard_action = if session.seed_editor.focused {
+            session.seed_editor.read_input();
+            if is_key_pressed(KeyCode::Escape) {
+                session.seed_editor = SeedEditor::new(session.seed);
+                None
+            } else if is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::KpEnter) {
+                session.seed_editor.value().map(Action::SetSeed)
+            } else {
+                None
+            }
+        } else if is_key_pressed(KeyCode::R) {
             Some(Action::Restart)
         } else if is_key_pressed(KeyCode::Enter)
             || ((is_key_pressed(KeyCode::P) || is_key_pressed(KeyCode::Escape))
