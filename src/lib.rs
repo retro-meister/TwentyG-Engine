@@ -276,7 +276,9 @@ impl Field {
                 }
             }
         }
-        self.rows[..write].fill(0);
+        for row in &mut self.rows[..write] {
+            *row = 0;
+        }
         self.rows[write - 1] = std::mem::take(&mut self.hidden);
         #[cfg(feature = "gui")]
         {
@@ -326,7 +328,7 @@ impl Game<'static> {
     pub fn seeded_with_input(mode: Mode, seed: u16, input: Input) -> Self {
         let (first, mut rng) = Randomizer::new(seed);
         let preview = rng.next();
-        Self::first_spawn(mode, first, PieceStream::Seeded { preview, rng }, 2, input)
+        Self::first_spawn(mode, first, PieceStream::seeded(preview, rng), 2, input)
     }
 }
 
@@ -342,7 +344,7 @@ impl<'a> Game<'a> {
         Self::first_spawn(
             mode,
             first,
-            PieceStream::Scripted(upcoming),
+            PieceStream::scripted(upcoming),
             clock_frames,
             Input::Neutral,
         )

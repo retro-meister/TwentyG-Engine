@@ -1,15 +1,15 @@
 //! Drive the race policy a batch of independent landing queries at a time.
 
 use super::{
-    Choice, Entry, Landing, RaceTuning, compact20g, entry_spawns, evaluate, forecast, landings,
-    query_input, shortlist, spawn,
+    Choice, Entry, Landing, RaceTuning, compact20g, entry_spawns, evaluate_state, forecast,
+    landing_state, landings, query_input, shortlist, spawn,
 };
 use crate::policy::{Bot, Evaluation};
 use crate::{Game, Grade, Input, Mode, State};
 use compact20g::{Answer, Query};
 
-const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
-const PRIME: u64 = 0x100_0000_01b3;
+pub(super) const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+pub(super) const PRIME: u64 = 0x100_0000_01b3;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RaceResult {
@@ -34,7 +34,7 @@ fn result(game: &Game<'_>, seed: u16, input_digest: u64) -> RaceResult {
     }
 }
 
-fn finished(game: &Game<'_>) -> bool {
+pub(super) fn finished(game: &Game<'_>) -> bool {
     game.level >= 999 || matches!(game.state, State::Finished)
 }
 
@@ -110,16 +110,19 @@ impl RaceRun {
             Pending::Start => {}
             Pending::Entry(spawns) => {
                 let mut best = None;
-                for landing in self.decode(&spawns, &answers[0])? {
-                    let choice = evaluate(&self.game, landing, self.tuning);
-                    // The existing entry planner keeps the last tied move.
-                    if best
-                        .as_ref()
-                        .is_none_or(|(value, _)| choice.value >= *value)
-                    {
-                        best = Some((choice.value, choice.entry));
-                    }
-                }
+                visit_values(
+                    &self.game,
+                    &spawns,
+                    &answers[0],
+                    self.tuning,
+                    &mut self.fallbacks,
+                    |score, entry| {
+                        // The existing entry planner keeps the last tied move.
+                        if best.as_ref().is_none_or(|(value, _)| score >= *value) {
+                            best = Some((score, entry));
+                        }
+                    },
+                )?;
                 self.apply_entry(best.map_or_else(Entry::default, |(_, entry)| entry));
             }
             Pending::Active => {
@@ -158,12 +161,17 @@ impl RaceRun {
                 let mut best = None;
                 for (choice, preview) in choices {
                     let score = if let Some(preview) = preview {
-                        let moves =
-                            self.decode(&[(preview, Entry::default())], replies.next().unwrap())?;
-                        let future = moves
-                            .into_iter()
-                            .map(|landing| evaluate(&choice.after, landing, self.tuning).value)
-                            .max();
+                        let mut future = None;
+                        visit_values(
+                            &choice.after,
+                            &[(preview, Entry::default())],
+                            replies.next().unwrap(),
+                            self.tuning,
+                            &mut self.fallbacks,
+                            |score, _| {
+                                future = Some(future.map_or(score, |value: i64| value.max(score)))
+                            },
+                        )?;
                         future.map_or(-500_000, |value| 2 * choice.value + 3 * value)
                     } else {
                         -500_000 + choice.value
@@ -187,12 +195,7 @@ impl RaceRun {
         answer: &Answer,
     ) -> Result<Vec<Landing>, &'static str> {
         if answer[0] == compact20g::OVERFLOW {
-            self.fallbacks += 1;
-            return Ok(landings(
-                spawns.iter().map(|(game, entry)| (forecast(game), *entry)),
-                10,
-                false,
-            ));
+            return Ok(reference_landings(spawns, &mut self.fallbacks));
         }
         materialize(spawns, answer)
     }
@@ -261,38 +264,62 @@ fn single_query(game: &Game<'_>) -> Query {
     compact20g::batch_query(&[query_input(game).unwrap()])
 }
 
+fn reference_landings(spawns: &[(Game<'static>, Entry)], fallbacks: &mut u32) -> Vec<Landing> {
+    *fallbacks += 1;
+    landings(
+        spawns.iter().map(|(game, entry)| (forecast(game), *entry)),
+        10,
+        false,
+    )
+}
+
+fn visit_values(
+    origin: &Game<'_>,
+    spawns: &[(Game<'static>, Entry)],
+    answer: &Answer,
+    tuning: RaceTuning,
+    fallbacks: &mut u32,
+    mut visit: impl FnMut(i64, Entry),
+) -> Result<(), &'static str> {
+    if answer[0] == compact20g::OVERFLOW {
+        for mut landing in reference_landings(spawns, fallbacks) {
+            visit(
+                evaluate_state(origin, &mut landing.state, tuning),
+                landing.entry,
+            );
+        }
+        return Ok(());
+    }
+    for index in 0..landing_count(answer)? {
+        let (source, word) = compact20g::landing(answer, index);
+        let (spawn, entry) = spawns
+            .get(source)
+            .ok_or("landing references an unknown spawn")?;
+        let mut state = landing_state(spawn, word).ok_or("inactive landing source")?;
+        visit(evaluate_state(origin, &mut state, tuning), *entry);
+    }
+    Ok(())
+}
+
+fn landing_count(answer: &Answer) -> Result<usize, &'static str> {
+    let count = answer[0] as usize;
+    (count < compact20g::OUTPUT_WORDS)
+        .then_some(count)
+        .ok_or("invalid landing count")
+}
+
 fn materialize(
     spawns: &[(Game<'static>, Entry)],
     answer: &Answer,
 ) -> Result<Vec<Landing>, &'static str> {
-    let count = answer[0] as usize;
-    if count >= compact20g::OUTPUT_WORDS {
-        return Err("invalid landing count");
-    }
-    (0..count)
+    (0..landing_count(answer)?)
         .map(|index| {
             let (source, word, path) = compact20g::path(answer, index);
             let (spawn, entry) = spawns
                 .get(source)
                 .ok_or("landing references an unknown spawn")?;
-            let State::Active { mut piece, .. } = spawn.state else {
-                return Err("inactive landing source");
-            };
+            let state = landing_state(spawn, word).ok_or("inactive landing source")?;
             let frames = word >> 16;
-            let pose = word & 0xffff;
-            piece.x = (pose / 4 % 13) as i8 - 3;
-            piece.y = (pose / (4 * 13)) as i8 - 1;
-            piece.rotation = (pose % 4) as u8;
-            let mut state = forecast(spawn);
-            state.state = State::Locking {
-                piece,
-                remaining: crate::LOCK_FLASH,
-            };
-            state.clock_frames += frames;
-            // All batched queries are at 20G. Their last input soft-drops the piece
-            // onto the stack in one frame, and their earlier inputs never soft-drop.
-            state.soft_drop_frames = 1;
-            state.fall_fraction = 0;
             let inputs = path[..frames as usize].iter().copied().map(Input).collect();
             Ok(Landing {
                 state,

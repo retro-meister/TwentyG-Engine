@@ -67,7 +67,7 @@ impl Node {
     }
 }
 
-fn pose_key(x: i8, y: i8, rotation: u8) -> usize {
+pub fn pose_key(x: i8, y: i8, rotation: u8) -> usize {
     ((y + 1) as usize * 13 + (x + 3) as usize) * 4 + usize::from(rotation)
 }
 
@@ -105,6 +105,27 @@ fn blocked(rows: &[u16; 21], x: i8, y: i8, mut shape: u16, kick_scan: bool) -> O
     None
 }
 
+pub fn fits_at(rows: &[u16; 21], x: i8, y: i8, shape: u16) -> bool {
+    blocked(rows, x, y, shape, false).is_none()
+}
+
+pub fn rotate_at(rows: &[u16; 21], kind: usize, x: i8, y: i8, from: u8, turn: u8) -> (i8, u8) {
+    let rotation = (from + turn) & 3;
+    let shape = SHAPES[kind][usize::from(rotation)];
+    match blocked(rows, x, y, shape, true) {
+        None => return (x, rotation),
+        Some(column) if kind != 0 && column != 1 => {
+            for shift in [1, -1] {
+                if fits_at(rows, x + shift, y, shape) {
+                    return (x + shift, rotation);
+                }
+            }
+        }
+        _ => {}
+    }
+    (x, from)
+}
+
 fn move_piece(
     rows: &[u16; 21],
     columns: &[u32; 10],
@@ -114,51 +135,48 @@ fn move_piece(
     turn: u8,
 ) -> Node {
     if turn != 0 {
-        let rotation = (node.rotation + if turn == 2 { 3 } else { 1 }) & 3;
-        let shape = SHAPES[kind][usize::from(rotation)];
-        match blocked(rows, node.x, node.y, shape, true) {
-            None => node.rotation = rotation,
-            Some(column) if kind != 0 && column != 1 => {
-                for shift in [1, -1] {
-                    if blocked(rows, node.x + shift, node.y, shape, false).is_none() {
-                        node.x += shift;
-                        node.rotation = rotation;
-                        break;
-                    }
-                }
-            }
-            _ => {}
-        }
+        (node.x, node.rotation) = rotate_at(
+            rows,
+            kind,
+            node.x,
+            node.y,
+            node.rotation,
+            if turn == 2 { 3 } else { 1 },
+        );
     }
     let shape = SHAPES[kind][usize::from(node.rotation)];
     if direction != 0 {
         let shift = if direction == 1 { -1 } else { 1 };
-        if blocked(rows, node.x + shift, node.y, shape, false).is_none() {
+        if fits_at(rows, node.x + shift, node.y, shape) {
             node.x += shift;
         }
         node.charged = node.charged && node.direction == direction;
     }
-    let mut cells = shape;
-    let mut drop = 20;
-    // Each column has a floor bit. The first set bit below a piece cell
-    // gives its drop distance, so the closest collision sets the limit.
-    while cells != 0 && drop != 0 {
-        let bit = cells.trailing_zeros() as i8;
-        cells &= cells - 1;
-        let x = node.x + bit % 4;
-        let y = node.y + bit / 4;
-        if !(0..10).contains(&x) || y >= 19 {
-            drop = 0;
-        } else {
-            drop = drop.min((columns[x as usize] >> (y + 2)).trailing_zeros() as i8);
-        }
-    }
+    let drop = drop_distance(columns, node.x, node.y, shape);
     node.y += drop;
     node.lock = if drop != 0 { 29 } else { node.lock - 1 };
     node.direction = direction;
     node.turn = turn;
     node.depth += 1;
     node
+}
+
+pub fn drop_distance(columns: &[u32; 10], x: i8, y: i8, mut cells: u16) -> i8 {
+    let mut drop = 20;
+    // Each column has a floor bit. The first set bit below a piece cell
+    // gives its drop distance, so the closest collision sets the limit.
+    while cells != 0 && drop != 0 {
+        let bit = cells.trailing_zeros() as i8;
+        cells &= cells - 1;
+        let cell_x = x + bit % 4;
+        let cell_y = y + bit / 4;
+        if !(0..10).contains(&cell_x) || cell_y >= 19 {
+            drop = 0;
+        } else {
+            drop = drop.min((columns[cell_x as usize] >> (cell_y + 2)).trailing_zeros() as i8);
+        }
+    }
+    drop
 }
 
 pub fn input_words(
@@ -225,7 +243,7 @@ fn root_node(rows: &[u16; 21], pose: u32, controls: u32) -> Option<Node> {
 /// Write a count followed by the packed landings in CPU search order.
 /// An unsupported position or insufficient scratch space produces OVERFLOW.
 pub fn search(words: &[u32], result: &mut [u32]) {
-    walk::<false>(&words[..11], words[11] >> 24, &words[11..13], result);
+    walk::<false, false>(&words[..11], words[11] >> 24, &words[11..13], result);
 }
 
 /// Pack entry variants for a shared board in the same order used by the CPU.
@@ -242,12 +260,21 @@ pub fn batch_query(spawns: &[[u32; INPUT_WORDS]]) -> Query {
 
 /// Each landing includes its shortest input path and selected entry variant.
 pub fn search_batch(query: &Query, result: &mut Answer) {
+    walk_batch::<true, false>(query, result);
+}
+
+/// Search entry rotations and DAS, returning the root in bits 12–15 of each landing.
+pub fn search_entry(query: &Query, result: &mut [u32; OUTPUT_WORDS]) {
+    walk_batch::<false, true>(query, result);
+}
+
+fn walk_batch<const PATHS: bool, const ROOTS: bool>(query: &Query, result: &mut [u32]) {
     let roots = (query[11] >> 8) as usize;
     if !(1..=MAX_SPAWNS).contains(&roots) {
         result[0] = OVERFLOW;
         return;
     }
-    walk::<true>(
+    walk::<PATHS, ROOTS>(
         &query[..11],
         query[11] & 255,
         &query[12..12 + 2 * roots],
@@ -256,9 +283,18 @@ pub fn search_batch(query: &Query, result: &mut Answer) {
 }
 
 pub fn path(answer: &Answer, index: usize) -> (usize, u32, [u8; 11]) {
+    let packed = packed_landing(answer, index);
+    let (source, word) = landing_metadata((packed >> 32) as u32);
+    (source, word, landing_inputs(packed, word))
+}
+
+pub fn packed_landing(answer: &Answer, index: usize) -> u64 {
     let at = 1 + index * 2;
-    let packed = u64::from(answer[at]) | (u64::from(answer[at + 1]) << 32);
-    let frames = (packed >> FRAMES_SHIFT) as usize;
+    u64::from(answer[at]) | (u64::from(answer[at + 1]) << 32)
+}
+
+pub fn landing_inputs(packed: u64, word: u32) -> [u8; 11] {
+    let frames = (word >> 16) as usize;
     assert!((1..=11).contains(&frames));
     let mut inputs = [0; 11];
     for (index, input) in inputs[..frames].iter_mut().enumerate() {
@@ -266,12 +302,18 @@ pub fn path(answer: &Answer, index: usize) -> (usize, u32, [u8; 11]) {
         *input = [0, 2, 4][code & 3] | [0, 16, 32, 64][code >> 2];
     }
     inputs[frames - 1] |= 1;
-    let pose = ((packed >> POSE_SHIFT) & 0x7ff) as u32;
-    (
-        ((packed >> SOURCE_SHIFT) & 15) as usize,
-        ((frames as u32) << 16) | pose,
-        inputs,
-    )
+    inputs
+}
+
+pub fn landing(answer: &Answer, index: usize) -> (usize, u32) {
+    landing_metadata(answer[2 + index * 2])
+}
+
+pub fn landing_metadata(high: u32) -> (usize, u32) {
+    let source = ((high >> (SOURCE_SHIFT - 32)) & 15) as usize;
+    let pose = (high >> (POSE_SHIFT - 32)) & 0x7ff;
+    let frames = high >> (FRAMES_SHIFT - 32);
+    (source, (frames << 16) | pose)
 }
 
 fn packed_path(queue: &[u32], links: &[u16], mut index: usize, placed: Node) -> u64 {
@@ -287,7 +329,12 @@ fn packed_path(queue: &[u32], links: &[u16], mut index: usize, placed: Node) -> 
     packed | (u64::from(link & !ROOT_LINK) << SOURCE_SHIFT)
 }
 
-fn walk<const PATHS: bool>(board: &[u32], kind: u32, roots: &[u32], result: &mut [u32]) {
+fn walk<const PATHS: bool, const ROOTS: bool>(
+    board: &[u32],
+    kind: u32,
+    roots: &[u32],
+    result: &mut [u32],
+) {
     let mut rows = [0; 21];
     let mut columns = [1 << 21; 10];
     for (index, row) in rows.iter_mut().enumerate() {
@@ -319,6 +366,8 @@ fn walk<const PATHS: bool>(board: &[u32], kind: u32, roots: &[u32], result: &mut
             queue[end] = node.pack();
             if PATHS {
                 links[end] = ROOT_LINK | source as u16;
+            } else if ROOTS {
+                links[end] = source as u16;
             }
             end += 1;
         }
@@ -350,6 +399,8 @@ fn walk<const PATHS: bool>(board: &[u32], kind: u32, roots: &[u32], result: &mut
                         | (u64::from(placed.depth) << FRAMES_SHIFT);
                     result[index] = packed as u32;
                     result[index + 1] = (packed >> 32) as u32;
+                } else if ROOTS {
+                    result[index] = word | (u32::from(links[read - 1]) << 12);
                 } else {
                     result[index] = word;
                 }
@@ -375,6 +426,8 @@ fn walk<const PATHS: bool>(board: &[u32], kind: u32, roots: &[u32], result: &mut
                     queue[end] = next.pack();
                     if PATHS {
                         links[end] = (read - 1) as u16;
+                    } else if ROOTS {
+                        links[end] = links[read - 1];
                     }
                     end += 1;
                 }

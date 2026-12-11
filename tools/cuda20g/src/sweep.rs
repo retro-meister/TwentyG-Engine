@@ -13,9 +13,9 @@ type BenchError = Box<dyn Error + Send + Sync>;
 const DEFAULT_GROUP: usize = 4096;
 
 pub(super) struct Config {
-    mode: Mode,
-    seeds: Vec<u16>,
-    group: usize,
+    pub(super) mode: Mode,
+    pub(super) seeds: Vec<u16>,
+    pub(super) group: usize,
 }
 
 pub(super) struct Run {
@@ -44,7 +44,7 @@ pub(super) fn run(args: &[String]) -> Result<(), BenchError> {
         [first, group, verification]
             if matches!(
                 verification.as_str(),
-                "verify" | "compare" | "cpu" | "gpu" | "hybrid"
+                "verify" | "compare" | "cpu" | "gpu" | "resident" | "resident-verify"
             ) =>
         {
             (first.parse()?, group.parse()?, verification.as_str())
@@ -54,7 +54,8 @@ pub(super) fn run(args: &[String]) -> Result<(), BenchError> {
     if count == 0 || group == 0 || first.checked_add(count).is_none_or(|end| end > 65536) {
         return Err(usage().into());
     }
-    if matches!(verification, "gpu" | "hybrid") && !cfg!(feature = "gpu") {
+    let resident = matches!(verification, "resident" | "resident-verify");
+    if (resident || verification == "gpu") && !cfg!(feature = "gpu") {
         return Err("rebuild with --features gpu to run the CUDA backend".into());
     }
     let seeds = (first..first + count)
@@ -91,7 +92,7 @@ pub(super) fn run(args: &[String]) -> Result<(), BenchError> {
         None
     };
 
-    let cpu = if !matches!(verification, "gpu" | "hybrid") {
+    let cpu = if !matches!(verification, "gpu" | "resident") {
         let run = cpu_games(&config, tuning)?;
         report("Compact CPU", &run);
         if let Some(expected) = &reference {
@@ -106,9 +107,19 @@ pub(super) fn run(args: &[String]) -> Result<(), BenchError> {
     let results = if verification == "cpu" {
         cpu.unwrap().results
     } else {
-        let hybrid = verification == "hybrid";
-        let run = super::gpu::games(&config, hybrid)?;
-        report(if hybrid { "Hybrid" } else { "Batched GPU" }, &run);
+        let run = if resident {
+            resident_games(&config, tuning)?
+        } else {
+            super::gpu::games(&config)?
+        };
+        report(
+            if resident {
+                "Resident GPU"
+            } else {
+                "Batched GPU"
+            },
+            &run,
+        );
         if let Some(cpu) = &cpu {
             check(&cpu.results, &run.results)?;
         }
@@ -135,15 +146,38 @@ pub(super) fn run(args: &[String]) -> Result<(), BenchError> {
 }
 
 fn usage() -> &'static str {
-    "Usage: twentyg-cuda-benchmark sweep <20g|master> <games> [offset [games-in-flight [verify|compare|cpu|gpu|hybrid]]]"
+    "Usage: twentyg-cuda-benchmark sweep <20g|master> <games> [offset [games-in-flight [verify|compare|cpu|gpu|resident|resident-verify]]]"
 }
 
 #[cfg(feature = "gpu")]
-pub(super) fn cpu_batch(queries: &[RaceQuery], answers: &mut [RaceAnswer]) {
-    queries
+fn resident_games(config: &Config, tuning: RaceTuning) -> Result<Run, BenchError> {
+    use twentyg_engine::policy::{resident_result, start_resident};
+
+    let start = Instant::now();
+    let initial: Vec<_> = config
+        .seeds
         .par_iter()
-        .zip(answers.par_iter_mut())
-        .for_each(|(query, answer)| search_race_query(query, answer));
+        .map(|&seed| start_resident(config.mode, seed))
+        .collect();
+    let states = super::gpu::resident(config, &initial)?;
+    let results: Vec<_> = config
+        .seeds
+        .par_iter()
+        .zip(&states)
+        .map(|(&seed, state)| match resident_result(seed, state) {
+            Some(result) => (result, false),
+            None => (race_reference(config.mode, seed, tuning), true),
+        })
+        .collect();
+    let fallbacks = results.iter().filter(|(_, fallback)| *fallback).count() as u32;
+    Ok(Run {
+        results: results.into_iter().map(|(result, _)| result).collect(),
+        elapsed: start.elapsed(),
+        backend: Duration::ZERO,
+        queries: 0,
+        batches: 0,
+        fallbacks,
+    })
 }
 
 fn cpu_games(config: &Config, tuning: RaceTuning) -> Result<Run, BenchError> {
@@ -271,13 +305,19 @@ fn check(expected: &[RaceResult], actual: &[RaceResult]) -> Result<(), BenchErro
 }
 
 fn report(label: &str, run: &Run) {
-    eprintln!(
-        "{label}: {:.2} games/s ({:.3}s); {} searches; {} fallback(s)",
-        run.results.len() as f64 / run.elapsed.as_secs_f64(),
-        run.elapsed.as_secs_f64(),
-        run.queries,
-        run.fallbacks
-    );
+    let rate = run.results.len() as f64 / run.elapsed.as_secs_f64();
+    let seconds = run.elapsed.as_secs_f64();
+    if run.queries == 0 {
+        eprintln!(
+            "{label}: {rate:.2} games/s ({seconds:.3}s); {} fallback games",
+            run.fallbacks
+        );
+    } else {
+        eprintln!(
+            "{label}: {rate:.2} games/s ({seconds:.3}s); {} searches; {} fallback(s)",
+            run.queries, run.fallbacks
+        );
+    }
     if run.batches != 0 {
         eprintln!(
             "  Search backend {:.3}s in {} batches; engine, scoring and orchestration {:.3}s",

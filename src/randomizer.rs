@@ -6,6 +6,10 @@ pub(crate) struct Randomizer {
 }
 
 impl Randomizer {
+    pub(crate) fn state(&self) -> (u32, [Piece; 4]) {
+        (self.seed, self.history)
+    }
+
     pub(crate) fn from_history(history: [Piece; 4], seed: u32) -> Self {
         Self { seed, history }
     }
@@ -48,30 +52,64 @@ impl Randomizer {
     }
 }
 
-pub(crate) enum PieceStream<'a> {
-    Scripted(&'a [Piece]),
+enum PieceSource {
+    Scripted,
     Seeded { preview: Piece, rng: Randomizer },
     PreviewOnly(Option<Piece>),
 }
 
-impl PieceStream<'_> {
+pub(crate) struct PieceStream<'a> {
+    // Keep the slice pointer separate from the seeded stream's numeric state.
+    scripted: &'a [Piece],
+    source: PieceSource,
+}
+
+impl<'a> PieceStream<'a> {
+    pub fn scripted(pieces: &'a [Piece]) -> Self {
+        Self {
+            scripted: pieces,
+            source: PieceSource::Scripted,
+        }
+    }
+
+    pub fn seeded(preview: Piece, rng: Randomizer) -> Self {
+        Self {
+            scripted: &[],
+            source: PieceSource::Seeded { preview, rng },
+        }
+    }
+
+    pub fn preview_only(piece: Option<Piece>) -> Self {
+        Self {
+            scripted: &[],
+            source: PieceSource::PreviewOnly(piece),
+        }
+    }
+
+    pub(crate) fn seeded_parts(&self) -> Option<(Piece, &Randomizer)> {
+        match &self.source {
+            PieceSource::Seeded { preview, rng } => Some((*preview, rng)),
+            _ => None,
+        }
+    }
+
     pub fn peek(&self) -> Option<Piece> {
-        match self {
-            Self::Scripted(pieces) => pieces.first().copied(),
-            Self::Seeded { preview, .. } => Some(*preview),
-            Self::PreviewOnly(piece) => *piece,
+        match &self.source {
+            PieceSource::Scripted => self.scripted.first().copied(),
+            PieceSource::Seeded { preview, .. } => Some(*preview),
+            PieceSource::PreviewOnly(piece) => *piece,
         }
     }
 
     pub fn take(&mut self) -> Option<Piece> {
-        match self {
-            Self::Scripted(pieces) => {
-                let (&piece, remaining) = pieces.split_first()?;
-                *pieces = remaining;
+        match &mut self.source {
+            PieceSource::Scripted => {
+                let (&piece, remaining) = self.scripted.split_first()?;
+                self.scripted = remaining;
                 Some(piece)
             }
-            Self::Seeded { preview, rng } => Some(std::mem::replace(preview, rng.next())),
-            Self::PreviewOnly(piece) => piece.take(),
+            PieceSource::Seeded { preview, rng } => Some(std::mem::replace(preview, rng.next())),
+            PieceSource::PreviewOnly(piece) => piece.take(),
         }
     }
 }

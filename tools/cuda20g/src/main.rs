@@ -22,11 +22,11 @@ mod gpu {
     use cuda_device::{DisjointSlice, cuda_module, kernel, launch_contract, thread};
     use std::error::Error;
     use std::time::Instant;
-    use twentyg_engine::policy::{RaceAnswer, RaceQuery};
+    use twentyg_engine::policy::{RaceAnswer, RaceQuery, ResidentGame, advance_resident};
 
     const THREADS: u32 = 128;
     const RACE_THREADS: u32 = 32;
-    const MIN_GPU_QUERIES: usize = 2048;
+    const PLAY_THREADS: u32 = 8;
 
     #[cuda_module]
     mod kernels {
@@ -51,11 +51,56 @@ mod gpu {
                 search_batch(query, answer);
             }
         }
+
+        #[launch_contract(domain = 1, block = (8, 1, 1))]
+        #[kernel]
+        pub fn play(seeds: &[u16], mut states: DisjointSlice<ResidentGame>, turns: u32) {
+            let index = thread::index_1d().get();
+            if let (Some(&seed), Some(state)) =
+                (seeds.get(index), states.get_mut(thread::index_1d()))
+            {
+                advance_resident(seed, state, turns);
+            }
+        }
+    }
+
+    pub(super) fn resident(
+        config: &sweep::Config,
+        initial: &[ResidentGame],
+    ) -> Result<Vec<ResidentGame>, Box<dyn Error + Send + Sync>> {
+        use twentyg_engine::policy::resident_pending;
+
+        // Keep launches short on a display GPU while leaving game state resident.
+        const TURNS_PER_LAUNCH: u32 = 4;
+        const MAX_TURNS: usize = 2048;
+        let context = CudaContext::new(0)?;
+        let stream = context.new_stream()?;
+        let module = unsafe { kernels::load(&context)? };
+        let mut results = Vec::with_capacity(config.seeds.len());
+        for (group, initial) in config
+            .seeds
+            .chunks(config.group)
+            .zip(initial.chunks(config.group))
+        {
+            let seeds = DeviceBuffer::from_host(&stream, group)?;
+            let mut states = DeviceBuffer::from_host(&stream, initial)?;
+            let blocks = u32::try_from(group.len())?.div_ceil(PLAY_THREADS);
+            let launch = module.prepare_play(LaunchConfig1D::new(blocks, PLAY_THREADS, 0))?;
+            let mut current = Vec::new();
+            for _ in (0..MAX_TURNS).step_by(TURNS_PER_LAUNCH as usize) {
+                module.play(&stream, &launch, &seeds, &mut states, TURNS_PER_LAUNCH)?;
+                current = states.to_host_vec(&stream)?;
+                if !current.iter().any(resident_pending) {
+                    break;
+                }
+            }
+            results.extend(current);
+        }
+        Ok(results)
     }
 
     pub(super) fn games(
         config: &sweep::Config,
-        hybrid: bool,
     ) -> Result<sweep::Run, Box<dyn Error + Send + Sync>> {
         let context = CudaContext::new(0)?;
         let stream = context.new_stream()?;
@@ -67,18 +112,12 @@ mod gpu {
         let mut submit = std::time::Duration::ZERO;
         let mut wait = std::time::Duration::ZERO;
         let mut batch = 0_usize;
-        let mut cpu_batches = 0_usize;
         let mut sampled = 0_u32;
         let mut device_ms = 0.0;
         let begin = context.new_event()?;
         let end = context.new_event()?;
         let run = sweep::batched(config, |queries, answers| {
             let size = queries.len();
-            if hybrid && size < MIN_GPU_QUERIES {
-                sweep::cpu_batch(queries, answers);
-                cpu_batches += 1;
-                return Ok(());
-            }
             let sample = batch.is_multiple_of(64);
             batch += 1;
             let started = Instant::now();
@@ -130,9 +169,6 @@ mod gpu {
             answers.copy_from_slice(&staging.as_ref().unwrap().1[..size]);
             Ok(())
         })?;
-        if hybrid {
-            eprintln!("Batch dispatch: {batch} GPU, {cpu_batches} CPU");
-        }
         eprintln!(
             "CUDA wall time: buffer setup and submission {:.3}s; wait {:.3}s; mean device search {:.3}ms ({} sampled batches)",
             submit.as_secs_f64(),

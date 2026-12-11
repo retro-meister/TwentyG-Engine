@@ -6,6 +6,7 @@ mod rollout;
 
 pub use compact20g::{Answer as RaceAnswer, Query as RaceQuery, search_batch as search_race_query};
 pub use race::{RaceResult, RaceRun, RaceTuning, landing_case, race_reference};
+pub use race::{ResidentGame, advance_resident, resident_pending, resident_result, start_resident};
 pub use rollout::{FEATURE_NAMES, MoveRanker, TrainingPair};
 
 use std::collections::{HashSet, VecDeque};
@@ -230,7 +231,7 @@ fn forecast(game: &Game<'_>) -> Game<'static> {
     Game {
         mode: game.mode,
         field: game.field.clone(),
-        upcoming: PieceStream::PreviewOnly(game.upcoming.peek()),
+        upcoming: PieceStream::preview_only(game.upcoming.peek()),
         state: game.state,
         piece_count: game.piece_count,
         previous_input: game.previous_input,
@@ -399,8 +400,15 @@ fn evaluate_landing(mut game: Game<'static>, evaluation: Evaluation) -> (Game<'s
 fn settle_landing(game: &mut Game<'_>) -> i32 {
     let prior = game.level;
     let ranked = game.ending.is_none();
+    if ranked && let State::Locking { piece, remaining } = game.state {
+        game.clock_frames += u32::from(remaining - 1);
+        game.state = State::Locking {
+            piece,
+            remaining: 1,
+        };
+    }
     while matches!(game.state, State::Locking { .. }) {
-        game.step(Input::Neutral).unwrap();
+        assert!(game.step(Input::Neutral).is_ok());
     }
     let lines = if prior == 999 {
         match game.state {
@@ -411,8 +419,12 @@ fn settle_landing(game: &mut Game<'_>) -> i32 {
         i32::from(game.level - prior)
     };
     if !ranked || game.ending.is_none() {
+        if ranked && let State::Clearing { rows, remaining } = game.state {
+            game.clock_frames += u32::from(remaining);
+            game.state = State::Clearing { rows, remaining: 0 };
+        }
         while matches!(game.state, State::Clearing { .. }) {
-            game.step(Input::Neutral).unwrap();
+            assert!(game.step(Input::Neutral).is_ok());
         }
     }
     lines
@@ -485,25 +497,26 @@ fn board_value(board: Board, lines: i32, weights: Option<(&CheckpointWeights, i3
         let with_walls = (cells << 1) | 1 | (1 << 11);
         row_transitions += ((with_walls ^ (with_walls >> 1)) & 0x7ff).count_ones() as i32;
     }
-    let tallest = *height.iter().max().unwrap();
-    let aggregate: i32 = height.iter().sum();
-    let bump: i32 = height.windows(2).map(|h| (h[1] - h[0]).abs()).sum();
-    let edge_height: i32 = height
-        .iter()
-        .enumerate()
-        .map(|(i, h)| h * (2 * i as i32 - 9).abs())
-        .sum();
-    let wells: i32 = (0..10)
-        .map(|i| {
-            let left = if i == 0 { 20 } else { height[i - 1] };
-            let right = if i == 9 { 20 } else { height[i + 1] };
-            (left.min(right) - height[i]).max(0).pow(2)
-        })
-        .sum();
-    let column_transitions: i32 = board
-        .windows(2)
-        .map(|rows| (rows[0] ^ rows[1]).count_ones() as i32)
-        .sum();
+    let mut tallest = 0;
+    let mut aggregate = 0;
+    let mut bump = 0;
+    let mut edge_height = 0;
+    let mut wells = 0;
+    for (column, h) in height.into_iter().enumerate() {
+        tallest = tallest.max(h);
+        aggregate += h;
+        edge_height += h * (2 * column as i32 - 9).abs();
+        let left = if column == 0 { 20 } else { height[column - 1] };
+        let right = if column == 9 { 20 } else { height[column + 1] };
+        wells += (left.min(right) - h).max(0).pow(2);
+        if column != 0 {
+            bump += (h - left).abs();
+        }
+    }
+    let mut column_transitions = 0;
+    for rows in board.windows(2) {
+        column_transitions += (rows[0] ^ rows[1]).count_ones() as i32;
+    }
     let structure = -300 * holes
         - 18 * depth
         - 25 * tallest
@@ -515,20 +528,18 @@ fn board_value(board: Board, lines: i32, weights: Option<(&CheckpointWeights, i3
     if let Some((weights, pressure)) = weights.filter(|&(_, pressure)| pressure > 0) {
         // Rate the four buildable rows above the floor of each outside well.
         // Favor the better setup without rewarding depths past four rows.
-        let well_setup = [0, 9]
-            .into_iter()
-            .map(|well| {
-                let adjacent = if well == 0 { 1 } else { 8 };
-                let slope = (height[well] - height[adjacent]).abs();
-                let well_depth = (height[adjacent] - height[well]).max(0);
-                let surface_rows = board[..20 - height[well] as usize].iter().rev().take(4);
-                let filled: i32 = surface_rows
-                    .map(|row| (row.count_ones() as i32).pow(2))
-                    .sum();
-                3 * filled + 20 * slope + 10 * well_depth.min(4).pow(2) - 65 * height[well]
-            })
-            .max()
-            .unwrap();
+        let mut well_setup = i32::MIN;
+        for (well, adjacent) in [(0, 1), (9, 8)] {
+            let slope = (height[well] - height[adjacent]).abs();
+            let well_depth = (height[adjacent] - height[well]).max(0);
+            let bottom = 20 - height[well] as usize;
+            let mut filled = 0;
+            for &row in &board[bottom.saturating_sub(4)..bottom] {
+                filled += (row.count_ones() as i32).pow(2);
+            }
+            let setup = 3 * filled + 20 * slope + 10 * well_depth.min(4).pow(2) - 65 * height[well];
+            well_setup = well_setup.max(setup);
+        }
         let checkpoint = weights.clear_bonus[lines as usize]
             - 60 * holes
             - 28 * (tallest - 10).max(0).pow(2)

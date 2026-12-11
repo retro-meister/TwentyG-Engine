@@ -5,7 +5,11 @@ use super::{CheckpointTuning, board_value, forecast, settle_landing};
 use crate::{DAS_DELAY, GM_CHECKPOINTS, Game, Grade, Input, Piece, State};
 
 mod batch;
+mod resident;
 pub use batch::{RaceResult, RaceRun, race_reference};
+pub use resident::{
+    ResidentGame, advance_resident, resident_pending, resident_result, start_resident,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RaceTuning {
@@ -130,6 +134,18 @@ fn shortlist(game: &Game<'_>, moves: Vec<Landing>, tuning: RaceTuning) -> Vec<Ch
 
 fn spawn(game: &Game<'_>, entry: Entry) -> Option<Game<'static>> {
     let mut position = forecast(game);
+    if position.ending.is_none()
+        && let State::EntryDelay(remaining @ 2..) = position.state
+    {
+        let elapsed = remaining - 1;
+        position.clock_frames += u32::from(elapsed);
+        position.das = if entry.direction.has(Input::Left | Input::Right) {
+            (position.das + elapsed).min(DAS_DELAY)
+        } else {
+            0
+        };
+        position.state = State::EntryDelay(1);
+    }
     while matches!(
         position.state,
         State::EntryDelay(_) | State::EntryEnd | State::Spawn
@@ -200,6 +216,27 @@ fn query_input(game: &Game<'_>) -> Option<[u32; INPUT_WORDS]> {
         piece.rotation,
         [game.previous_input.bits(), game.das, remaining],
     ))
+}
+
+fn landing_state(spawn: &Game<'_>, word: u32) -> Option<Game<'static>> {
+    let State::Active { mut piece, .. } = spawn.state else {
+        return None;
+    };
+    let frames = word >> 16;
+    let pose = word & 0xffff;
+    piece.x = (pose / 4 % 13) as i8 - 3;
+    piece.y = (pose / (4 * 13)) as i8 - 1;
+    piece.rotation = (pose % 4) as u8;
+    let mut state = forecast(spawn);
+    state.state = State::Locking {
+        piece,
+        remaining: crate::LOCK_FLASH,
+    };
+    state.clock_frames += frames;
+    // The last 20G input soft-drops in one frame.
+    state.soft_drop_frames = 1;
+    state.fall_fraction = 0;
+    Some(state)
 }
 
 fn landings(
@@ -313,9 +350,22 @@ fn landings(
 }
 
 fn evaluate(origin: &Game<'_>, mut landing: Landing, tuning: RaceTuning) -> Choice {
-    let prior = landing.state.level;
-    settle_landing(&mut landing.state);
-    let after = landing.state;
+    let value = evaluate_state(origin, &mut landing.state, tuning);
+    Choice {
+        after: landing.state,
+        inputs: landing.inputs,
+        entry: landing.entry,
+        value,
+    }
+}
+
+fn evaluate_state(origin: &Game<'_>, state: &mut Game<'_>, tuning: RaceTuning) -> i64 {
+    let prior = state.level;
+    settle_landing(state);
+    race_value(origin, state, prior, tuning)
+}
+
+fn race_value(origin: &Game<'_>, after: &Game<'_>, prior: u16, tuning: RaceTuning) -> i64 {
     let lines = i32::from(after.level - prior);
     let stage = usize::from(prior >= 300) + usize::from(prior >= 500);
     let (level, target, _) = GM_CHECKPOINTS[stage];
@@ -355,12 +405,7 @@ fn evaluate(origin: &Game<'_>, mut landing: Landing, tuning: RaceTuning) -> Choi
             .map_or(0, |row| 20 - row);
         value += i64::from(tuning.stack) * height.min(10) as i64;
     }
-    Choice {
-        after,
-        inputs: landing.inputs,
-        entry: landing.entry,
-        value,
-    }
+    value
 }
 
 #[cfg(test)]

@@ -223,7 +223,7 @@ fn outcome(
 ) -> i64 {
     let mut position = forecast(&candidate.after);
     for &piece in future {
-        position.upcoming = PieceStream::PreviewOnly(Some(piece));
+        position.upcoming = PieceStream::preview_only(Some(piece));
         if spawn_preview(&mut position).is_none() {
             return -8_000;
         }
@@ -341,7 +341,7 @@ fn almost_full_rows(board: Board, column: usize) -> usize {
 
 fn can_clear_tetris(game: &Game<'_>) -> bool {
     let mut position = forecast(game);
-    position.upcoming = PieceStream::PreviewOnly(Some(Piece::I));
+    position.upcoming = PieceStream::preview_only(Some(Piece::I));
     spawn_preview(&mut position).is_some()
         && placements(&position).into_iter().any(|(_, landing)| {
             evaluate_landing(landing, Evaluation::Baseline).0.level == position.level + 4
