@@ -11,7 +11,7 @@ The simulator runs on CPU for live play and supports CUDA-accelerated GPU sweeps
 
 ## Watch it play
 
-https://github.com/user-attachments/assets/709b96b8-3130-4238-901e-e7c5a235234f
+https://github.com/user-attachments/assets/47873924-7536-4db8-b1e9-f54b46371b7a
 
 With Rust installed, replay the fastest Master run from the repo root:
 
