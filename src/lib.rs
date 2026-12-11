@@ -5,6 +5,7 @@ mod gravity;
 mod piece;
 pub mod policy;
 mod randomizer;
+mod shape_masks;
 
 #[cfg(test)]
 mod scoring_tests;

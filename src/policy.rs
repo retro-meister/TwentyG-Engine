@@ -1,9 +1,10 @@
 //! Heuristic and experimental policies for choosing legal placements.
 
+mod compact20g;
 mod race;
 mod rollout;
 
-pub use race::RaceTuning;
+pub use race::{RaceTuning, landing_case};
 pub use rollout::{FEATURE_NAMES, MoveRanker, TrainingPair};
 
 use std::collections::{HashSet, VecDeque};

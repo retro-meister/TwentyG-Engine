@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 
+use super::compact20g::{self, INPUT_WORDS, OUTPUT_WORDS};
 use super::{CheckpointTuning, Evaluation, board_value, evaluate_landing, forecast};
 use crate::{DAS_DELAY, GM_CHECKPOINTS, Game, Grade, Input, Piece, State};
 
@@ -128,6 +129,57 @@ fn movement_depth(game: &Game<'_>) -> usize {
     } else {
         7
     }
+}
+
+/// Export and check one active 20G position for the CUDA parity fixture.
+pub fn landing_case(
+    game: &Game<'_>,
+) -> Result<([u32; INPUT_WORDS], [u32; OUTPUT_WORDS]), &'static str> {
+    let State::Active { piece, remaining } = game.state else {
+        return Err("expected an active piece");
+    };
+    if game.mode.gravity(game.level) != 20 * crate::ONE_ROW || game.ending.is_some() {
+        return Err("expected a ranked 20G position");
+    }
+    let mut board = [0; 21];
+    board[0] = game.field.hidden;
+    board[1..].copy_from_slice(&game.field.rows);
+    let input = compact20g::input_words(
+        board,
+        piece.kind as u8,
+        [piece.x, piece.y],
+        piece.rotation,
+        [game.previous_input.bits(), game.das, remaining],
+    );
+    let mut actual = [0; OUTPUT_WORDS];
+    compact20g::search(&input, &mut actual);
+    if actual[0] == compact20g::OVERFLOW {
+        return Err("compact search exceeded its buffers or received unsupported controls");
+    }
+    let expected = landings(
+        [(forecast(game), Entry::default())],
+        movement_depth(game),
+        true,
+    );
+    if actual[0] as usize != expected.len() {
+        return Err("landing count differs from frame search");
+    }
+    for (index, landing) in expected.into_iter().enumerate() {
+        let State::Locking { piece, .. } = landing.state.state else {
+            unreachable!();
+        };
+        let word = compact20g::landing_word(
+            piece.kind as usize,
+            piece.x,
+            piece.y,
+            piece.rotation,
+            landing.state.clock_frames - game.clock_frames,
+        );
+        if word != actual[index + 1] {
+            return Err("landing order, cells, or frame cost differs from frame search");
+        }
+    }
+    Ok((input, actual))
 }
 
 fn landings(
@@ -287,5 +339,26 @@ fn evaluate(origin: &Game<'_>, landing: Landing, tuning: RaceTuning) -> Choice {
         inputs: landing.inputs,
         entry: landing.entry,
         value,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compact_search_matches_frame_search_after_entry_inputs() {
+        for seed in [0, 17, 16152, 39745] {
+            for input in [
+                Input::Neutral,
+                Input::Left | Input::A,
+                Input::Right | Input::B,
+            ] {
+                let mut game = Game::seeded_20g_with_input(seed, input);
+                game.das = DAS_DELAY;
+                let (_, output) = landing_case(&game).unwrap();
+                assert!(output[0] > 0);
+            }
+        }
     }
 }

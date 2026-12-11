@@ -28,18 +28,7 @@ impl Piece {
     }
 
     fn shape(self, rotation: u8) -> u16 {
-        // Each hex digit is one row of the 4×4 ARS box, starting at the top
-        // with the least significant digit. Bit 0 is the leftmost column.
-        let rows = match self {
-            Self::I => [0x00f0, 0x4444, 0x00f0, 0x4444],
-            Self::Z => [0x0630, 0x0264, 0x0630, 0x0264],
-            Self::S => [0x0360, 0x0231, 0x0360, 0x0231],
-            Self::J => [0x0470, 0x0226, 0x0710, 0x0322],
-            Self::L => [0x0170, 0x0622, 0x0740, 0x0223],
-            Self::O => [0x0660; 4],
-            Self::T => [0x0270, 0x0262, 0x0720, 0x0232],
-        };
-        rows[usize::from(rotation)]
+        crate::shape_masks::SHAPES[self as usize][usize::from(rotation)]
     }
 
     pub(crate) fn offsets(self, rotation: u8) -> [Cell; 4] {

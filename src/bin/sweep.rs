@@ -8,14 +8,15 @@ use std::time::Instant;
 
 use twentyg_engine::policy::{
     Bot, CheckpointTuning, Evaluation, FEATURE_NAMES, MoveRanker, RaceTuning, TrainingPair,
-    audit_move_coverage, audit_shortlist,
+    audit_move_coverage, audit_shortlist, landing_case,
 };
 use twentyg_engine::{Game, Grade, Mode, Phase};
 
 const USAGE: &str = "Usage: sweep <20g|master> <policy> <tune|holdout> <games> <300|500|999> [workers [offset]]\n\
     Policies: baseline, checkpoint, checkpoint:WEIGHTS, race, race:WEIGHTS,tempo,stack, rollout, learned:WEIGHT_FILE, collect, audit\n\
     WEIGHTS: early_score,early_tetris,early_danger,late_score,late_tetris,late_danger,relax_below\n\
-    Usage: sweep trace <20g|master> <policy> <seed>";
+    Usage: sweep trace <20g|master> <policy> <seed>\n\
+    Usage: sweep landings <games> > fixtures.bin";
 const SPLIT_SIZE: usize = 1 << (u16::BITS - 1);
 
 #[derive(Clone, Copy)]
@@ -358,6 +359,48 @@ fn trace(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     Ok(output.flush()?)
 }
 
+fn export_landings(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    let [count] = args else {
+        return Err(USAGE.into());
+    };
+    let count = count.parse::<usize>()?;
+    if !(1..=SPLIT_SIZE).contains(&count) {
+        return Err(USAGE.into());
+    }
+    let mut output = io::BufWriter::new(io::stdout().lock());
+    let mut cases = 0;
+    for seed in seed_pool().into_iter().skip(SPLIT_SIZE).take(count) {
+        let mut game = Game::seeded_20g(seed);
+        let mut bot = Bot::new(Evaluation::Race(RaceTuning::default()));
+        let mut last_piece = None;
+        loop {
+            let state = game.observe();
+            if state.level == 999 || state.phase == Phase::Finished {
+                break;
+            }
+            if state.phase == Phase::Active
+                && let Some(piece) = state.active
+                && last_piece != Some(piece.number)
+            {
+                last_piece = Some(piece.number);
+                if piece.number % 5 == 1 {
+                    let (query, landings) = landing_case(&game)
+                        .map_err(|error| format!("seed {seed}, piece {}: {error}", piece.number))?;
+                    for word in query.into_iter().chain(landings) {
+                        output.write_all(&word.to_le_bytes())?;
+                    }
+                    cases += 1;
+                }
+            }
+            game.step(bot.input(&game))
+                .expect("a running seeded game has an input");
+        }
+    }
+    output.flush()?;
+    eprintln!("Verified and exported {cases} 20G positions from {count} games");
+    Ok(())
+}
+
 fn main() -> ExitCode {
     let args: Vec<_> = env::args().skip(1).collect();
     if args == ["--help"] || args == ["-h"] {
@@ -366,6 +409,7 @@ fn main() -> ExitCode {
     }
     let result = match args.split_first() {
         Some((command, args)) if command == "trace" => trace(args),
+        Some((command, args)) if command == "landings" => export_landings(args),
         _ => sweep(&args),
     };
     match result {
