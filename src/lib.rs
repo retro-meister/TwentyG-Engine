@@ -36,6 +36,11 @@ const GRADE_SCORES: [u32; 17] = [
     400, 800, 1400, 2000, 3500, 5500, 8000, 12_000, 16_000, 22_000, 30_000, 40_000, 52_000, 66_000,
     82_000, 100_000, 120_000,
 ];
+const GM_CHECKPOINTS: [(u16, u32, u32); 3] = [
+    (300, 12_000, 15_300),
+    (500, 40_000, 27_000),
+    (999, 126_000, 48_599),
+];
 
 pub type Board = [u16; HEIGHT];
 /// Zero-based column and row, with negative rows above the visible board.
@@ -58,6 +63,11 @@ impl Input {
     pub const Start: Self = Self(1 << 7);
 
     const DIRECTIONS: u8 = Self::Down.0 | Self::Left.0 | Self::Right.0 | Self::Up.0;
+
+    /// Return the engine's held-button mask for replay export.
+    pub fn bits(self) -> u8 {
+        self.0
+    }
 
     fn has(self, button: Self) -> bool {
         self.0 & button.0 != 0
@@ -613,18 +623,19 @@ impl<'a> Game<'a> {
             * bravo;
         self.grade = Grade(GRADE_SCORES.partition_point(|&score| self.score >= score) as u8);
 
-        for (level, grade, time, flag) in [(300, 8, 15_300, 1), (500, 12, 27_000, 2)] {
+        for (index, &(level, score, time)) in GM_CHECKPOINTS[..2].iter().enumerate() {
             if previous < level
                 && self.level >= level
-                && self.grade.0 >= grade
+                && self.score >= score
                 && self.clock_frames <= time
             {
-                self.gm_checks |= flag;
+                self.gm_checks |= 1 << index;
             }
         }
-        if self.level >= 999 {
-            self.level = 999;
-            if self.score >= 126_000 && self.clock_frames <= 48_599 && self.gm_checks == 3 {
+        let (final_level, final_score, final_time) = GM_CHECKPOINTS[2];
+        if self.level >= final_level {
+            self.level = final_level;
+            if self.score >= final_score && self.clock_frames <= final_time && self.gm_checks == 3 {
                 self.grade = Grade::GM;
             }
             self.ending = Some(EndingClock::new(self.grade == Grade::GM));
@@ -635,6 +646,11 @@ impl<'a> Game<'a> {
     /// The ending triggered by the level-999 clear, if reached.
     pub fn ending(&self) -> Option<Ending> {
         self.ending.map(EndingClock::observe)
+    }
+
+    /// Whether the GM requirements were met when crossing levels 300 and 500.
+    pub fn gm_checkpoints(&self) -> [bool; 2] {
+        [self.gm_checks & 1 != 0, self.gm_checks & 2 != 0]
     }
 
     /// The default landing guide, visible below level 100 while the piece can

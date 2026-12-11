@@ -6,6 +6,10 @@ pub(crate) struct Randomizer {
 }
 
 impl Randomizer {
+    pub(crate) fn from_history(history: [Piece; 4], seed: u32) -> Self {
+        Self { seed, history }
+    }
+
     pub fn new(seed: u16) -> (Piece, Self) {
         let mut randomizer = Self {
             seed: u32::from(seed),

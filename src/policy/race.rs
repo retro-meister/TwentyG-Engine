@@ -1,0 +1,291 @@
+use std::collections::{HashMap, HashSet, VecDeque};
+
+use super::{CheckpointTuning, Evaluation, board_value, evaluate_landing, forecast};
+use crate::{DAS_DELAY, GM_CHECKPOINTS, Game, Grade, Input, Piece, State};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RaceTuning {
+    checkpoint: CheckpointTuning,
+    tempo: u16,
+    stack: u16,
+}
+
+impl Default for RaceTuning {
+    fn default() -> Self {
+        Self::new(CheckpointTuning::default(), 5, 0)
+    }
+}
+
+impl RaceTuning {
+    pub fn new(checkpoint: CheckpointTuning, tempo: u16, stack: u16) -> Self {
+        Self {
+            checkpoint,
+            tempo,
+            stack,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct Entry {
+    direction: Input,
+    rotation: Input,
+}
+
+impl Entry {
+    pub(super) fn input(self, state: State) -> Input {
+        if matches!(state, State::Spawn) {
+            self.direction | self.rotation
+        } else {
+            self.direction
+        }
+    }
+}
+
+struct Landing {
+    state: Game<'static>,
+    inputs: Vec<Input>,
+    entry: Entry,
+}
+
+struct Choice {
+    after: Game<'static>,
+    inputs: Vec<Input>,
+    entry: Entry,
+    value: i64,
+}
+
+pub(super) fn plan_entry(game: &Game<'_>, tuning: RaceTuning) -> Entry {
+    let entries = [Input::Neutral, Input::Left, Input::Right]
+        .into_iter()
+        .flat_map(|direction| {
+            [Input::Neutral, Input::A, Input::B]
+                .into_iter()
+                .map(move |rotation| Entry {
+                    direction,
+                    rotation,
+                })
+        });
+    let sources = entries.filter_map(|entry| spawn(game, entry).map(|game| (game, entry)));
+    landings(sources, movement_depth(game), false)
+        .into_iter()
+        .map(|landing| evaluate(game, landing, tuning))
+        .max_by_key(|choice| choice.value)
+        .map_or_else(Entry::default, |choice| choice.entry)
+}
+
+pub(super) fn plan(game: &Game<'_>, tuning: RaceTuning) -> Vec<Input> {
+    let mut choices: Vec<_> = landings(
+        [(forecast(game), Entry::default())],
+        movement_depth(game),
+        true,
+    )
+    .into_iter()
+    .map(|landing| evaluate(game, landing, tuning))
+    .collect();
+    choices.sort_by_key(|choice| -choice.value);
+    let mut best = None;
+    for choice in choices.into_iter().take(7) {
+        let score = if choice.after.ending.is_some() {
+            if choice.after.grade == Grade::GM {
+                return choice.inputs;
+            }
+            -500_000 + choice.value
+        } else if let Some(preview) = spawn(&choice.after, Entry::default()) {
+            let future = landings(
+                [(preview, Entry::default())],
+                movement_depth(&choice.after),
+                false,
+            )
+            .into_iter()
+            .map(|landing| evaluate(&choice.after, landing, tuning).value)
+            .max();
+            future.map_or(-500_000, |value| 2 * choice.value + 3 * value)
+        } else {
+            -500_000 + choice.value
+        };
+        if best.as_ref().is_none_or(|(previous, _)| score > *previous) {
+            best = Some((score, choice.inputs));
+        }
+    }
+    best.map_or_else(Vec::new, |(_, inputs)| inputs)
+}
+
+fn spawn(game: &Game<'_>, entry: Entry) -> Option<Game<'static>> {
+    let mut position = forecast(game);
+    while matches!(
+        position.state,
+        State::EntryDelay(_) | State::EntryEnd | State::Spawn
+    ) {
+        position.step(entry.input(position.state)).ok()?;
+    }
+    matches!(position.state, State::Active { .. }).then_some(position)
+}
+
+fn movement_depth(game: &Game<'_>) -> usize {
+    if game.mode.gravity(game.level) >= 20 * crate::ONE_ROW {
+        10
+    } else {
+        7
+    }
+}
+
+fn landings(
+    sources: impl IntoIterator<Item = (Game<'static>, Entry)>,
+    max_depth: usize,
+    allow_tucks: bool,
+) -> Vec<Landing> {
+    let mut queue: VecDeque<_> = sources
+        .into_iter()
+        .map(|(game, entry)| (game, Vec::new(), entry))
+        .collect();
+    let mut visited = HashSet::new();
+    let mut drops = HashSet::new();
+    let mut found = HashMap::new();
+    let mut result: Vec<Landing> = Vec::new();
+    while let Some((position, path, entry)) = queue.pop_front() {
+        let State::Active { piece, .. } = position.state else {
+            continue;
+        };
+        let pose = (piece.x, piece.y, piece.rotation);
+        let charged = position.das == DAS_DELAY;
+        if !visited.insert((pose, position.previous_input.0, charged)) {
+            continue;
+        }
+
+        let clockwise = if position.previous_input.has(Input::A) {
+            Input::C
+        } else {
+            Input::A
+        };
+        for rotation in [Input::Neutral, clockwise, Input::B] {
+            if rotation != Input::Neutral && position.previous_input.has(rotation) {
+                continue;
+            }
+            let input = Input::Down | rotation;
+            let mut landing = forecast(&position);
+            landing.step(input).unwrap();
+            if let State::Active { piece, .. } = landing.state
+                && !drops.insert((
+                    piece.x,
+                    piece.y,
+                    piece.rotation,
+                    landing.fall_fraction,
+                    landing.soft_drop_frames,
+                ))
+            {
+                continue;
+            }
+            while matches!(landing.state, State::Active { .. }) {
+                landing.step(Input::Down).unwrap();
+            }
+            if let State::Locking { piece, .. } = landing.state {
+                let key = piece.cells();
+                let index = *found.entry(key).or_insert(result.len());
+                if index == result.len() || landing.clock_frames < result[index].state.clock_frames
+                {
+                    let mut inputs = path.clone();
+                    inputs.push(input);
+                    inputs.resize(
+                        inputs.len() + (landing.clock_frames - position.clock_frames - 1) as usize,
+                        Input::Down,
+                    );
+                    let candidate = Landing {
+                        state: landing,
+                        inputs,
+                        entry,
+                    };
+                    if index == result.len() {
+                        result.push(candidate);
+                    } else {
+                        result[index] = candidate;
+                    }
+                }
+            }
+        }
+
+        if path.len() == max_depth {
+            continue;
+        }
+        for direction in [Input::Neutral, Input::Left, Input::Right] {
+            if direction != Input::Neutral && position.previous_input.has(direction) && !charged {
+                continue;
+            }
+            for rotation in [Input::Neutral, clockwise, Input::B] {
+                if rotation != Input::Neutral
+                    && (position.previous_input.has(rotation) || piece.kind == Piece::O)
+                {
+                    continue;
+                }
+                let input = direction | rotation;
+                let mut next = forecast(&position);
+                next.step(input).unwrap();
+                if matches!(next.state, State::Active { .. }) {
+                    let mut inputs = path.clone();
+                    inputs.push(input);
+                    queue.push_back((next, inputs, entry));
+                }
+            }
+        }
+        if allow_tucks && path.len() < 4 && position.mode.gravity(position.level) < crate::ONE_ROW {
+            let mut next = forecast(&position);
+            next.step(Input::Down).unwrap();
+            if matches!(next.state, State::Active { .. }) {
+                let mut inputs = path;
+                inputs.push(Input::Down);
+                queue.push_back((next, inputs, entry));
+            }
+        }
+    }
+    result
+}
+
+fn evaluate(origin: &Game<'_>, landing: Landing, tuning: RaceTuning) -> Choice {
+    let prior = landing.state.level;
+    let (after, _) = evaluate_landing(landing.state, Evaluation::Baseline);
+    let lines = i32::from(after.level - prior);
+    let stage = usize::from(prior >= 300) + usize::from(prior >= 500);
+    let (level, target, _) = GM_CHECKPOINTS[stage];
+    let weights = if stage == 2 {
+        &tuning.checkpoint.late
+    } else {
+        &tuning.checkpoint.early
+    };
+    let deficit = target.saturating_sub(origin.score);
+    let needed = deficit / u32::from(level.saturating_sub(origin.level).max(1));
+    let pressure = if tuning.checkpoint.relax_below == 0 {
+        100
+    } else {
+        (100 * needed / u32::from(tuning.checkpoint.relax_below)).min(100) as i32
+    };
+    let board = after.field.rows;
+    let mut value = i64::from(board_value(board, lines, Some((weights, pressure))));
+    let elapsed = i64::from(after.clock_frames - origin.clock_frames);
+    value += i64::from(tuning.tempo) * (40 * i64::from(lines) - elapsed);
+    let urgency = i64::from((needed / 20).clamp(1, weights.urgency_cap));
+    value += i64::from(after.score - origin.score) * weights.points * urgency * i64::from(pressure)
+        / ((i64::from(after.level) + 40) * 100);
+    if prior < level && after.level >= level {
+        let passed = if stage < 2 {
+            after.gm_checkpoints()[stage]
+        } else {
+            after.grade == Grade::GM
+        };
+        value += if passed { 4_000 } else { -4_000 };
+    }
+    // A moderately high surface shortens soft drops in Master. The existing
+    // high-stack and hole penalties still apply as it approaches the spawn area.
+    if origin.mode == crate::Mode::Master && origin.level < 500 {
+        let height = board
+            .iter()
+            .position(|&row| row != 0)
+            .map_or(0, |row| 20 - row);
+        value += i64::from(tuning.stack) * height.min(10) as i64;
+    }
+    Choice {
+        after,
+        inputs: landing.inputs,
+        entry: landing.entry,
+        value,
+    }
+}
