@@ -1,11 +1,11 @@
 //! Allocation-free race planner and game state for device-resident sweeps.
 
-use super::batch::{OFFSET, PRIME, finished};
 use super::compact20g::{self, INPUT_WORDS, MAX_SPAWNS, OUTPUT_WORDS, OVERFLOW};
+use super::reference::{OFFSET, PRIME, finished};
 use super::{
     Entry, RaceResult, RaceTuning, finish_score, landing_state, query_input, race_value, spawn,
 };
-use crate::policy::{Bot, settle_landing};
+use crate::policy::settle_landing;
 use crate::{ENTRY_DELAY, Field, Game, Grade, Input, Mode, Piece, PieceStream, Randomizer, State};
 
 mod master;
@@ -25,55 +25,6 @@ type Moves = [u64; master::MAX_LANDINGS];
 /// Packed state at the beginning of entry delay. The device retains these words
 /// between launches, and the host only needs them for completed results.
 pub type ResidentGame = [u32; 21];
-
-/// Set up a game for the resident runner. Master plays to 20G on the CPU.
-pub fn start_resident(mode: Mode, seed: u16) -> ResidentGame {
-    let mut memory = [0; 21];
-    if mode == Mode::Master {
-        let mut game = Game::seeded(mode, seed);
-        let mut bot = Bot::default();
-        let mut digest = OFFSET;
-        while !finished(&game)
-            && !(game.level >= 500 && matches!(game.state, State::EntryDelay(ENTRY_DELAY)))
-        {
-            let input = bot.input(&game);
-            step(&mut game, &mut digest, input);
-        }
-        save(&game, digest, &mut memory);
-    }
-    memory
-}
-
-/// Run up to `turns` placements, continuing from the previous launch.
-pub fn advance_resident(seed: u16, memory: &mut ResidentGame, turns: u32) {
-    if memory[0] >= FINISHED || turns == 0 {
-        return;
-    }
-    let (mut game, mut digest) = if memory[0] == INITIAL {
-        (Game::seeded_20g(seed), OFFSET)
-    } else {
-        (restore(memory), digest(memory))
-    };
-    let tuning = RaceTuning::for_mode(game.mode);
-    for _ in 0..turns {
-        if finished(&game) {
-            break;
-        }
-        if enter_turn::<false>(&mut game, &mut digest, tuning).is_none() {
-            memory[0] = UNSUPPORTED;
-            return;
-        }
-        if finished(&game) {
-            break;
-        }
-        let Some((path, count)) = choose_placement(&game, tuning) else {
-            memory[0] = UNSUPPORTED;
-            return;
-        };
-        play_placement(&mut game, &mut digest, &path[..count]);
-    }
-    save(&game, digest, memory);
-}
 
 fn enter_turn<const LOW: bool>(
     game: &mut Game<'_>,
@@ -195,16 +146,6 @@ fn entry_score(
     Some(race_value(origin, &after, active.level, tuning))
 }
 
-fn rate(
-    origin: &Game<'_>,
-    active: &Game<'_>,
-    word: u32,
-    soft: u8,
-    tuning: RaceTuning,
-) -> Option<i64> {
-    entry_score(origin, active, word, soft, tuning)
-}
-
 fn move_state(record: u64) -> (u32, u8) {
     if master::is_master(record) {
         let (word, soft, _) = master::metadata(record);
@@ -239,7 +180,7 @@ fn shortlist<const LOW: bool>(
     let mut kept = 0;
     for (index, &record) in answer[..len].iter().enumerate() {
         let (word, soft) = move_state(record);
-        let value = rate(game, game, word, soft, tuning)?;
+        let value = entry_score(game, game, word, soft, tuning)?;
         let mut insert_at = kept;
         while insert_at != 0 && value > shortlist[insert_at - 1].1 {
             insert_at -= 1;
@@ -255,12 +196,7 @@ fn shortlist<const LOW: bool>(
     Some(kept)
 }
 
-fn preview_value<const LOW: bool>(
-    game: &Game<'_>,
-    record: u64,
-    value: i64,
-    tuning: RaceTuning,
-) -> Option<i64> {
+fn preview_value(game: &Game<'_>, record: u64, value: i64, tuning: RaceTuning) -> Option<i64> {
     let (word, soft) = move_state(record);
     let mut after = landing_state(game, word)?;
     after.soft_drop_frames = soft;
@@ -269,25 +205,6 @@ fn preview_value<const LOW: bool>(
         return Some(score);
     }
     super::entry_preview(&after, value, tuning)
-}
-
-fn choose_placement(game: &Game<'_>, tuning: RaceTuning) -> Option<([u8; 11], usize)> {
-    let mut answer = [0; master::MAX_LANDINGS];
-    let mut choices = [(0, i64::MIN); MAX_SHORTLIST_SIZE];
-    let kept = shortlist::<false>(game, tuning, &mut answer, &mut choices)?;
-    let mut best = (i64::MIN, [0; 11], 0);
-    for (index, value) in choices[..kept].iter().copied() {
-        let record = answer[index];
-        let (path, frames) = move_inputs(record);
-        let value = preview_value::<false>(game, record, value, tuning)?;
-        if value == i64::MAX {
-            return Some((path, frames));
-        }
-        if value > best.0 {
-            best = (value, path, frames);
-        }
-    }
-    Some((best.1, best.2))
 }
 
 fn step(game: &mut Game<'_>, digest: &mut u64, input: Input) {
@@ -406,31 +323,4 @@ pub fn resident_result(seed: u16, memory: &ResidentGame) -> Option<RaceResult> {
 
 pub fn resident_pending(memory: &ResidentGame) -> bool {
     memory[0] < FINISHED
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::policy::race_reference;
-
-    #[test]
-    fn resident_runs_match_frame_reference_across_launch_boundaries() {
-        for (mode, seed, turns) in [
-            (Mode::TwentyG, 16152, 16),
-            (Mode::TwentyG, 36598, 1),
-            (Mode::Master, 39745, 16),
-        ] {
-            let mut resident = start_resident(mode, seed);
-            for _ in (0..2048).step_by(turns as usize) {
-                advance_resident(seed, &mut resident, turns);
-                if resident[0] >= FINISHED {
-                    break;
-                }
-            }
-            assert_eq!(
-                resident_result(seed, &resident),
-                Some(race_reference(mode, seed))
-            );
-        }
-    }
 }

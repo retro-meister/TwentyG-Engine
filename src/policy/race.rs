@@ -4,18 +4,16 @@ use super::compact20g::{self, INPUT_WORDS, OUTPUT_WORDS};
 use super::{EARLY_CHECKPOINTS, FINAL_CHECKPOINT, board_value, forecast, settle_landing};
 use crate::{DAS_DELAY, FULL_ROW, GM_CHECKPOINTS, Game, Grade, Input, Mode, ONE_ROW, Piece, State};
 
-mod batch;
+mod reference;
 mod resident;
-pub use batch::{RaceResult, RaceRun, race_reference};
-pub use resident::{
-    ResidentGame, advance_resident, resident_pending, resident_result, start_resident,
-};
+pub use reference::{RaceResult, race_reference};
+pub use resident::{ResidentGame, resident_pending, resident_result};
 pub use resident::{
     ResidentTurn, commit_resident_turn, prepare_resident_turn, score_resident_preview, start_staged,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct RaceTuning {
+pub(super) struct RaceTuning {
     tempo: u16,
     stack: u16,
     clear_cost: u16,
@@ -222,8 +220,8 @@ fn movement_depth(game: &Game<'_>) -> usize {
     }
 }
 
-/// Export and check one active 20G position for the CUDA parity fixture.
-pub fn landing_case(
+#[cfg(test)]
+fn landing_case(
     game: &Game<'_>,
 ) -> Result<([u32; INPUT_WORDS], [u32; OUTPUT_WORDS]), &'static str> {
     if game.mode.gravity(game.level) != 20 * crate::ONE_ROW || game.ending.is_some() {
@@ -438,13 +436,9 @@ fn finish_score(after: &Game<'_>, value: i64, tuning: RaceTuning) -> Option<i64>
     preview_finish(after, tuning).map(finish_priority)
 }
 
-fn can_preview_finish(after: &Game<'_>, tuning: RaceTuning) -> bool {
-    // One spawn and a four-line clear can reach 999 from level 994.
-    tuning.finish_clear_cost != 0 && after.level >= 994 && after.gm_checks == 3
-}
-
 fn preview_finish(after: &Game<'_>, tuning: RaceTuning) -> Option<u32> {
-    if !can_preview_finish(after, tuning) {
+    // One spawn and a four-line clear can reach 999 from level 994.
+    if tuning.finish_clear_cost == 0 || after.level < 994 || after.gm_checks != 3 {
         return None;
     }
     let mut roots = [[0; INPUT_WORDS]; compact20g::MAX_SPAWNS];
@@ -621,6 +615,24 @@ mod tests {
             }
             assert_eq!(scores[0], scores[1]);
         }
+    }
+
+    #[test]
+    fn master_leaves_the_fastest_finish_for_the_visible_i() {
+        let mut before = Game::seeded(Mode::Master, 0);
+        before.state = State::EntryDelay(crate::ENTRY_DELAY);
+        before.level = 997;
+        before.score = GM_CHECKPOINTS[2].1;
+        before.gm_checks = 3;
+        before.field.rows[crate::HEIGHT - 1] = FULL_ROW ^ (0b1111 << 2);
+        before.upcoming = crate::PieceStream::preview_only(Some(Piece::O));
+        let mut game = spawn(&before, Entry::default()).unwrap();
+        game.upcoming = crate::PieceStream::scripted(&[Piece::I, Piece::T, Piece::L, Piece::Z]);
+        let mut bot = crate::policy::Bot::default();
+        while !reference::finished(&game) {
+            game.step(bot.input(&game)).unwrap();
+        }
+        assert_eq!((game.grade, game.clock_frames), (Grade::GM, 134));
     }
 
     #[test]

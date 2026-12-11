@@ -242,6 +242,7 @@ fn root_node(rows: &[u16; 21], pose: u32, controls: u32) -> Option<Node> {
 
 /// Write a count followed by the packed landings in CPU search order.
 /// An unsupported position or insufficient scratch space produces OVERFLOW.
+#[cfg(test)]
 pub fn search(words: &[u32], result: &mut [u32]) {
     walk::<false, false>(&words[..11], words[11] >> 24, &words[11..13], result);
 }
@@ -282,12 +283,6 @@ fn walk_batch<const PATHS: bool, const ROOTS: bool>(query: &Query, result: &mut 
     );
 }
 
-pub fn path(answer: &Answer, index: usize) -> (usize, u32, [u8; 11]) {
-    let packed = packed_landing(answer, index);
-    let (source, word) = landing_metadata((packed >> 32) as u32);
-    (source, word, landing_inputs(packed, word))
-}
-
 pub fn packed_landing(answer: &Answer, index: usize) -> u64 {
     let at = 1 + index * 2;
     u64::from(answer[at]) | (u64::from(answer[at + 1]) << 32)
@@ -303,10 +298,6 @@ pub fn landing_inputs(packed: u64, word: u32) -> [u8; 11] {
     }
     inputs[frames - 1] |= 1;
     inputs
-}
-
-pub fn landing(answer: &Answer, index: usize) -> (usize, u32) {
-    landing_metadata(answer[2 + index * 2])
 }
 
 pub fn landing_metadata(high: u32) -> (usize, u32) {

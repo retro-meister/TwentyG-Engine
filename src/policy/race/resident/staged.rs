@@ -63,17 +63,13 @@ pub fn prepare_resident_turn<const LOW: bool>(
     }
 }
 
-pub fn score_resident_preview<const LOW: bool>(
-    memory: &ResidentGame,
-    turn: &ResidentTurn,
-    candidate: usize,
-) -> i64 {
+pub fn score_resident_preview(memory: &ResidentGame, turn: &ResidentTurn, candidate: usize) -> i64 {
     if candidate >= turn[1] as usize {
         return INVALID_SCORE;
     }
     let packed = turn[2 + 2 * candidate];
     let value = turn[3 + 2 * candidate] as i64;
-    preview_value::<LOW>(
+    preview_value(
         &restore_turn(memory, turn),
         packed,
         value,
@@ -155,11 +151,7 @@ mod tests {
                     memory[17] as u16
                 );
                 let scores = core::array::from_fn::<_, MAX_SHORTLIST_SIZE, _>(|lane| {
-                    if mode == Mode::Master {
-                        score_resident_preview::<true>(&memory, &turn, lane)
-                    } else {
-                        score_resident_preview::<false>(&memory, &turn, lane)
-                    }
+                    score_resident_preview(&memory, &turn, lane)
                 });
                 commit_resident_turn(&mut memory, &turn, &scores);
                 assert_ne!(
