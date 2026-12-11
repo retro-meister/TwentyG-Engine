@@ -23,11 +23,11 @@ mod gpu {
     use cuda_device::{DisjointSlice, cuda_module, kernel, launch_contract, thread};
     use std::error::Error;
     use std::time::Instant;
+    use twentyg_engine::policy::{RaceAnswer, RaceQuery, ResidentGame, advance_resident};
     use twentyg_engine::policy::{
-        PREVIEW_LANES, ResidentTurn, commit_resident_turn, prepare_resident_turn,
+        ResidentTurn, commit_resident_turn, prepare_resident_turn, preview_lanes,
         score_resident_preview,
     };
-    use twentyg_engine::policy::{RaceAnswer, RaceQuery, ResidentGame, advance_resident};
 
     const THREADS: u32 = 128;
     const RACE_THREADS: u32 = 32;
@@ -131,11 +131,16 @@ mod gpu {
             index: ThreadIndex<'_>,
         ) {
             let slot = index.get();
-            let game = slot / PREVIEW_LANES;
+            let lanes = preview_lanes(if LOW {
+                twentyg_engine::Mode::Master
+            } else {
+                twentyg_engine::Mode::TwentyG
+            });
+            let game = slot / lanes;
             if let (Some(state), Some(turn), Some(score)) =
                 (states.get(game), turns.get(game), scores.get_mut(index))
             {
-                *score = score_resident_preview::<LOW>(state, turn, slot % PREVIEW_LANES);
+                *score = score_resident_preview::<LOW>(state, turn, slot % lanes);
             }
         }
 
@@ -145,14 +150,16 @@ mod gpu {
             mut states: DisjointSlice<ResidentGame>,
             turns: &[ResidentTurn],
             scores: &[i64],
+            lanes: u32,
         ) {
+            let lanes = lanes as usize;
             let index = thread::index_1d();
             let slot = index.get();
-            let first = slot * PREVIEW_LANES;
+            let first = slot * lanes;
             if let (Some(state), Some(turn), Some(ranks)) = (
                 states.get_mut(index),
                 turns.get(slot),
-                scores.get(first..first + PREVIEW_LANES),
+                scores.get(first..first + lanes),
             ) {
                 commit_resident_turn(state, turn, ranks);
             }
@@ -181,6 +188,7 @@ mod gpu {
         let mut samples = 0;
         let mut turns_played = 0;
         let master = config.mode == twentyg_engine::Mode::Master;
+        let lanes = preview_lanes(config.mode);
         for (group, initial) in config
             .seeds
             .chunks(config.group)
@@ -189,7 +197,7 @@ mod gpu {
             let seeds = DeviceBuffer::from_host(&stream, group)?;
             let mut states = DeviceBuffer::from_host(&stream, initial)?;
             let mut turns = DeviceBuffer::<ResidentTurn>::zeroed(&stream, group.len())?;
-            let mut scores = DeviceBuffer::<i64>::zeroed(&stream, group.len() * PREVIEW_LANES)?;
+            let mut scores = DeviceBuffer::<i64>::zeroed(&stream, group.len() * lanes)?;
             let game_blocks = u32::try_from(group.len())?.div_ceil(RACE_THREADS);
             let preview_blocks = u32::try_from(scores.len())?.div_ceil(RACE_THREADS);
             let game_launch = LaunchConfig1D::new(game_blocks, RACE_THREADS, 0);
@@ -234,7 +242,7 @@ mod gpu {
                     if turn == 0 {
                         stamps[2].record(&stream)?;
                     }
-                    module.commit(&stream, &commit, &mut states, &turns, &scores)?;
+                    module.commit(&stream, &commit, &mut states, &turns, &scores, lanes as u32)?;
                     if turn == 0 {
                         stamps[3].record(&stream)?;
                     }

@@ -236,15 +236,16 @@ fn move_inputs(record: u64) -> ([u8; 11], usize) {
     }
 }
 
-const SHORTLIST_SIZE: usize = 7;
+const MAX_SHORTLIST_SIZE: usize = super::shortlist_size(Mode::TwentyG);
 
 fn shortlist<const LOW: bool>(
     game: &Game<'_>,
     tuning: RaceTuning,
     answer: &mut Moves,
-    shortlist: &mut [(usize, i64); SHORTLIST_SIZE],
+    shortlist: &mut [(usize, i64); MAX_SHORTLIST_SIZE],
 ) -> Option<usize> {
     let len = search::<LOW>(game, answer)?;
+    let limit = super::shortlist_size(game.mode);
     let mut kept = 0;
     for (index, &record) in answer[..len].iter().enumerate() {
         let (word, soft) = move_state(record);
@@ -253,8 +254,8 @@ fn shortlist<const LOW: bool>(
         while insert_at != 0 && value > shortlist[insert_at - 1].1 {
             insert_at -= 1;
         }
-        if insert_at < shortlist.len() {
-            kept = (kept + 1).min(shortlist.len());
+        if insert_at < limit {
+            kept = (kept + 1).min(limit);
             for slot in (insert_at + 1..kept).rev() {
                 shortlist[slot] = shortlist[slot - 1];
             }
@@ -324,7 +325,7 @@ fn preview_value<const LOW: bool>(
 
 fn choose_placement(game: &Game<'_>, tuning: RaceTuning) -> Option<([u8; 11], usize)> {
     let mut answer = [0; master::MAX_LANDINGS];
-    let mut choices = [(0, i64::MIN); SHORTLIST_SIZE];
+    let mut choices = [(0, i64::MIN); MAX_SHORTLIST_SIZE];
     let kept = shortlist::<false>(game, tuning, &mut answer, &mut choices)?;
     let mut best = (i64::MIN, [0; 11], 0);
     for (index, value) in choices[..kept].iter().copied() {

@@ -1,19 +1,19 @@
 //! Split a turn so the shortlist's preview searches can run independently.
 
 use super::{
-    MASTER_MODE, OFFSET, ResidentGame, SHORTLIST_SIZE, UNSUPPORTED, digest, enter_turn, finished,
-    master, mode, move_inputs, play_placement, preview_value, restore, save, shortlist,
+    MASTER_MODE, MAX_SHORTLIST_SIZE, OFFSET, ResidentGame, UNSUPPORTED, digest, enter_turn,
+    finished, master, mode, move_inputs, play_placement, preview_value, restore, save, shortlist,
 };
 use crate::{FallingPiece, Game, Input, Mode, Piece, State};
 
 use super::{RaceTuning, query_input, resident_pending};
 
-pub const PREVIEW_LANES: usize = 8;
+pub const PREVIEW_LANES: usize = MAX_SHORTLIST_SIZE.next_power_of_two();
 const INVALID_SCORE: i64 = i64::MIN;
 
 // The active piece and controls, the shortlist length, then the packed
 // path and immediate score for each shortlisted placement.
-pub type ResidentTurn = [u64; 2 + 2 * SHORTLIST_SIZE];
+pub type ResidentTurn = [u64; 2 + 2 * MAX_SHORTLIST_SIZE];
 
 pub fn start_staged(mode: Mode) -> ResidentGame {
     let mut memory = [0; 21];
@@ -51,7 +51,7 @@ pub fn prepare_resident_turn<const LOW: bool>(
         return;
     };
     let mut answer = [0; master::MAX_LANDINGS];
-    let mut choices = [(0, 0); SHORTLIST_SIZE];
+    let mut choices = [(0, 0); MAX_SHORTLIST_SIZE];
     let Some(count) = shortlist::<LOW>(&game, tuning, &mut answer, &mut choices) else {
         memory[0] = UNSUPPORTED;
         return;
@@ -140,7 +140,7 @@ mod tests {
     fn staged_turns_match_reference_runs() {
         for (mode, seed) in [(Mode::TwentyG, 60011), (Mode::Master, 39745)] {
             let mut memory = start_staged(mode);
-            let mut turn = [0; 2 + 2 * SHORTLIST_SIZE];
+            let mut turn = [0; 2 + 2 * MAX_SHORTLIST_SIZE];
             for _ in 0..2048 {
                 if !resident_pending(&memory) {
                     break;

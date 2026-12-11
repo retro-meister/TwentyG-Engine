@@ -198,13 +198,26 @@ fn entry_preview(after: &Game<'_>, immediate: i64, tuning: RaceTuning) -> Option
     })
 }
 
+// Wider entry previews improved record-paced 20G finishes in the full seed sweep.
+const fn shortlist_size(mode: Mode) -> usize {
+    match mode {
+        Mode::TwentyG if cfg!(feature = "entry-preview") && !cfg!(feature = "learned-value") => 15,
+        _ => 7,
+    }
+}
+
+/// Number of CUDA lanes assigned to each game's preview searches.
+pub const fn preview_lanes(mode: Mode) -> usize {
+    shortlist_size(mode).next_power_of_two()
+}
+
 fn shortlist(game: &Game<'_>, moves: Vec<Landing>, tuning: RaceTuning) -> Vec<Choice> {
     let mut choices: Vec<_> = moves
         .into_iter()
         .map(|landing| evaluate(game, landing, tuning))
         .collect();
     choices.sort_by_key(|choice| -choice.value);
-    choices.truncate(7);
+    choices.truncate(shortlist_size(game.mode));
     choices
 }
 
