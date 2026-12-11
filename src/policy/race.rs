@@ -627,6 +627,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn plan_depends_only_on_the_visible_deal() {
+        for mode in [Mode::Master, Mode::TwentyG] {
+            let decide = |hidden| {
+                let upcoming = [Piece::L, hidden];
+                let game = Game::scripted(mode, Piece::T, &upcoming, 2);
+                plan(&game, RaceTuning::for_mode(mode))
+            };
+            assert_eq!(decide(Piece::I), decide(Piece::Z));
+        }
+    }
+
+    #[test]
     fn a_blocked_spawn_penalizes_the_current_move() {
         let mut game = Game::seeded(Mode::TwentyG, 0);
         game.state = State::EntryDelay(crate::ENTRY_DELAY);
