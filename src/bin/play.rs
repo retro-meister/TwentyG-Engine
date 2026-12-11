@@ -78,7 +78,7 @@ impl Session {
             bot: bot_speed.map(|speed| BotPlayback {
                 speed,
                 dragging: false,
-                controller: Bot::new(Evaluation::Race(RaceTuning::default())),
+                controller: Bot::new(Evaluation::Race(RaceTuning::for_mode(mode))),
             }),
             seed,
             seed_choice,
@@ -93,7 +93,7 @@ impl Session {
         self.screen = Screen::Ready;
         if let Some(bot) = &mut self.bot {
             bot.dragging = false;
-            bot.controller = Bot::new(Evaluation::Race(RaceTuning::default()));
+            bot.controller = Bot::new(Evaluation::Race(RaceTuning::for_mode(self.mode)));
         }
     }
 

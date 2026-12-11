@@ -30,7 +30,7 @@ pub fn start_resident(mode: Mode, seed: u16) -> ResidentGame {
     let mut memory = [0; 21];
     if mode == Mode::Master {
         let mut game = Game::seeded(mode, seed);
-        let mut bot = Bot::new(Evaluation::Race(RaceTuning::default()));
+        let mut bot = Bot::new(Evaluation::Race(RaceTuning::for_mode(mode)));
         let mut digest = OFFSET;
         while !finished(&game)
             && !(game.level >= 500 && matches!(game.state, State::EntryDelay(ENTRY_DELAY)))
@@ -53,7 +53,7 @@ pub fn advance_resident(seed: u16, memory: &mut ResidentGame, turns: u32) {
     } else {
         (restore(memory), digest(memory))
     };
-    let tuning = RaceTuning::default();
+    let tuning = RaceTuning::for_mode(game.mode);
     for _ in 0..turns {
         if finished(&game) {
             break;
@@ -450,7 +450,7 @@ mod tests {
             }
             assert_eq!(
                 resident_result(seed, &resident),
-                Some(race_reference(mode, seed, RaceTuning::default()))
+                Some(race_reference(mode, seed, RaceTuning::for_mode(mode)))
             );
         }
     }

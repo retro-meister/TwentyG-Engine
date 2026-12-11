@@ -341,7 +341,7 @@ mod tests {
             (Mode::TwentyG, 36598),
             (Mode::Master, 39745),
         ] {
-            let tuning = RaceTuning::default();
+            let tuning = RaceTuning::for_mode(mode);
             let mut run = RaceRun::new(mode, seed, tuning);
             while run.result().is_none() {
                 let answers: Vec<_> = run

@@ -74,7 +74,7 @@ pub(super) fn run(args: &[String]) -> Result<(), BenchError> {
         seeds,
         group: group.min(count),
     };
-    let tuning = RaceTuning::default();
+    let tuning = RaceTuning::for_mode(config.mode);
     eprintln!(
         "{:?}: {} seeds, up to {} games in flight, {} CPU workers",
         mode,
@@ -260,7 +260,7 @@ pub(super) fn batched(
         let mut games: Vec<_> = seeds
             .par_iter()
             .map(|&seed| {
-                let mut game = RaceRun::new(config.mode, seed, RaceTuning::default());
+                let mut game = RaceRun::new(config.mode, seed, RaceTuning::for_mode(config.mode));
                 game.advance(&[])?;
                 Ok::<_, &'static str>(game)
             })

@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use super::compact20g::{self, INPUT_WORDS, OUTPUT_WORDS};
 use super::{CheckpointTuning, board_value, forecast, settle_landing};
-use crate::{DAS_DELAY, FULL_ROW, GM_CHECKPOINTS, Game, Grade, Input, Piece, State};
+use crate::{DAS_DELAY, FULL_ROW, GM_CHECKPOINTS, Game, Grade, Input, Mode, ONE_ROW, Piece, State};
 
 mod batch;
 mod resident;
@@ -22,6 +22,8 @@ pub struct RaceTuning {
     stack: u16,
     clear_cost: u16,
     stop_cost: u16,
+    finish_clear_cost: u16,
+    stack_surface: bool,
 }
 
 impl Default for RaceTuning {
@@ -31,6 +33,21 @@ impl Default for RaceTuning {
 }
 
 impl RaceTuning {
+    /// Select the race profile for a live game or sweep.
+    pub fn for_mode(mode: Mode) -> Self {
+        match mode {
+            Mode::TwentyG => Self::default(),
+            Mode::Master => Self {
+                stack: 230,
+                clear_cost: 420,
+                stop_cost: 180,
+                finish_clear_cost: 180,
+                stack_surface: true,
+                ..Self::default()
+            },
+        }
+    }
+
     pub fn new(checkpoint: CheckpointTuning, tempo: u16, stack: u16) -> Self {
         Self {
             checkpoint,
@@ -38,10 +55,12 @@ impl RaceTuning {
             stack,
             clear_cost: 0,
             stop_cost: 0,
+            finish_clear_cost: 0,
+            stack_surface: false,
         }
     }
 
-    /// Price an additional clear animation and an unprepared level stop.
+    /// Add evaluation costs for a clear animation and an unprepared level stop.
     pub fn with_time_attack(mut self, clear_cost: u16, stop_cost: u16) -> Self {
         self.clear_cost = clear_cost;
         self.stop_cost = stop_cost;
@@ -400,8 +419,15 @@ fn race_value(origin: &Game<'_>, after: &Game<'_>, prior: u16, tuning: RaceTunin
     let mut value = i64::from(board_value(board, lines, Some((weights, pressure))));
     let elapsed = i64::from(after.clock_frames - origin.clock_frames);
     value += i64::from(tuning.tempo) * (40 * i64::from(lines) - elapsed);
+    let gm_score_secured = tuning.finish_clear_cost != 0
+        && stage == 2
+        && origin.score >= target
+        && origin.gm_checks == 3;
     if lines > 0 && after.level < 999 {
         value -= i64::from(tuning.clear_cost);
+        if gm_score_secured {
+            value -= i64::from(tuning.finish_clear_cost);
+        }
     }
     if tuning.stop_cost != 0 {
         let stop = (prior / 100 * 100 + 99).min(998);
@@ -414,9 +440,12 @@ fn race_value(origin: &Game<'_>, after: &Game<'_>, prior: u16, tuning: RaceTunin
             }
         }
     }
-    let urgency = i64::from((needed / 20).clamp(1, weights.urgency_cap));
-    value += i64::from(after.score - origin.score) * weights.points * urgency * i64::from(pressure)
-        / ((i64::from(after.level) + 40) * 100);
+    if !gm_score_secured {
+        let urgency = i64::from((needed / 20).clamp(1, weights.urgency_cap));
+        value +=
+            i64::from(after.score - origin.score) * weights.points * urgency * i64::from(pressure)
+                / ((i64::from(after.level) + 40) * 100);
+    }
     if prior < level && after.level >= level {
         let passed = if stage < 2 {
             after.gm_checkpoints()[stage]
@@ -427,17 +456,32 @@ fn race_value(origin: &Game<'_>, after: &Game<'_>, prior: u16, tuning: RaceTunin
     }
     // A moderately high surface shortens soft drops in Master. The existing
     // high-stack and hole penalties still apply as it approaches the spawn area.
-    if origin.mode == crate::Mode::Master && origin.level < 500 {
-        let height = board
-            .iter()
-            .position(|&row| row != 0)
-            .map_or(0, |row| 20 - row);
-        value += i64::from(tuning.stack) * height.min(10) as i64;
+    if origin.mode == Mode::Master && origin.level < 500 {
+        if tuning.stack_surface {
+            // Summing the column heights rewards a surface where several pieces can land.
+            let mut covered = 0;
+            let mut surface = 0;
+            for row in board {
+                covered |= row;
+                surface += covered.count_ones();
+            }
+            // Each row of stack saves less time when a drop moves several rows per frame.
+            let rows_per_drop = u32::from((origin.mode.gravity(origin.level) / ONE_ROW).max(1));
+            value +=
+                i64::from(tuning.stack) * i64::from(surface.min(90)) / i64::from(9 * rows_per_drop);
+        } else {
+            let height = board
+                .iter()
+                .position(|&row| row != 0)
+                .map_or(0, |row| 20 - row);
+            value += i64::from(tuning.stack) * height.min(10) as i64;
+        }
     }
     value
 }
 
 fn clear_readiness(field: &crate::Field) -> i64 {
+    // A nearly full row is useful only if the empty cells are open from above.
     let mut covered = field.hidden;
     let mut readiness = 0;
     for &row in &field.rows {

@@ -37,7 +37,7 @@ pub fn prepare_resident_turn<const LOW: bool>(
     } else {
         (restore(memory), digest(memory))
     };
-    let tuning = RaceTuning::default();
+    let tuning = RaceTuning::for_mode(game.mode);
     if enter_turn::<LOW>(&mut game, &mut digest, tuning).is_none() {
         memory[0] = UNSUPPORTED;
         return;
@@ -78,7 +78,7 @@ pub fn score_resident_preview<const LOW: bool>(
         &restore_turn(memory, turn),
         packed,
         value,
-        RaceTuning::default(),
+        RaceTuning::for_mode(mode(memory)),
     )
     .unwrap_or(INVALID_SCORE)
 }
@@ -171,7 +171,7 @@ mod tests {
             }
             assert_eq!(
                 resident_result(seed, &memory),
-                Some(race_reference(mode, seed, RaceTuning::default()))
+                Some(race_reference(mode, seed, RaceTuning::for_mode(mode)))
             );
         }
     }

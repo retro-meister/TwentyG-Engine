@@ -124,11 +124,11 @@ fn seed_pool() -> Vec<u16> {
     seeds
 }
 
-fn parse_evaluation(name: &str) -> Result<Evaluation, Box<dyn std::error::Error>> {
+fn parse_evaluation(name: &str, mode: Mode) -> Result<Evaluation, Box<dyn std::error::Error>> {
     match name {
         "baseline" => Ok(Evaluation::Baseline),
         "checkpoint" => Ok(Evaluation::Checkpoint(CheckpointTuning::default())),
-        "race" => Ok(Evaluation::Race(RaceTuning::default())),
+        "race" => Ok(Evaluation::Race(RaceTuning::for_mode(mode))),
         "rollout" => Ok(Evaluation::Rollout),
         _ if let Some(path) = name.strip_prefix("learned:") => {
             let values = fs::read_to_string(path)?;
@@ -189,7 +189,7 @@ fn sweep(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             Evaluation::Checkpoint(CheckpointTuning::default()),
             Output::Coverage,
         ),
-        name => (parse_evaluation(name)?, Output::Games),
+        name => (parse_evaluation(name, mode)?, Output::Games),
     };
     if mode != Mode::TwentyG
         && (!matches!(output, Output::Games)
@@ -338,7 +338,7 @@ fn trace(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         "master" => Mode::Master,
         _ => return Err(USAGE.into()),
     };
-    let evaluation = parse_evaluation(policy)?;
+    let evaluation = parse_evaluation(policy, mode)?;
     let mut bot = Bot::new(evaluation);
     let mut game = Game::seeded(mode, seed.parse()?);
     let mut output = io::BufWriter::new(io::stdout().lock());
