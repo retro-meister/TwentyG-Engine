@@ -47,6 +47,7 @@ impl Randomizer {
 pub(crate) enum PieceStream<'a> {
     Scripted(&'a [Piece]),
     Seeded { preview: Piece, rng: Randomizer },
+    PreviewOnly(Option<Piece>),
 }
 
 impl PieceStream<'_> {
@@ -54,6 +55,7 @@ impl PieceStream<'_> {
         match self {
             Self::Scripted(pieces) => pieces.first().copied(),
             Self::Seeded { preview, .. } => Some(*preview),
+            Self::PreviewOnly(piece) => *piece,
         }
     }
 
@@ -65,6 +67,7 @@ impl PieceStream<'_> {
                 Some(piece)
             }
             Self::Seeded { preview, rng } => Some(std::mem::replace(preview, rng.next())),
+            Self::PreviewOnly(piece) => piece.take(),
         }
     }
 }

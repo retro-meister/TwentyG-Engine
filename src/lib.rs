@@ -1,7 +1,9 @@
 //! Frame-by-frame rules for solo TGM1 Master and 20G play.
 
+mod ending;
 mod gravity;
 mod piece;
+pub mod policy;
 mod randomizer;
 
 #[cfg(test)]
@@ -11,6 +13,8 @@ mod view_tests;
 
 use std::ops::BitOr;
 
+pub use ending::Ending;
+use ending::{EndingClock, EndingTick};
 pub use gravity::Mode;
 use gravity::ONE_ROW;
 use piece::FallingPiece;
@@ -51,6 +55,7 @@ impl Input {
     pub const A: Self = Self(1 << 4);
     pub const B: Self = Self(1 << 5);
     pub const C: Self = Self(1 << 6);
+    pub const Start: Self = Self(1 << 7);
 
     const DIRECTIONS: u8 = Self::Down.0 | Self::Left.0 | Self::Right.0 | Self::Up.0;
 
@@ -81,6 +86,8 @@ pub enum Phase {
     Locking,
     Clear,
     Entry,
+    /// The credits are still scrolling after a top-out.
+    Credits,
     Finished,
 }
 
@@ -132,10 +139,11 @@ enum State {
     EntryDelay(u8),
     EntryEnd,
     Spawn,
-    Finished { show_preview: bool },
+    CreditsTopOut(Option<FallingPiece>),
+    Finished,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Field {
     rows: Board,
     hidden: u16,
@@ -206,7 +214,7 @@ impl Field {
         piece
     }
 
-    fn lock(&mut self, piece: FallingPiece) -> u32 {
+    fn place(&mut self, piece: FallingPiece) {
         for [x, y] in piece.cells() {
             if !(0..WIDTH as i8).contains(&x) {
                 continue;
@@ -229,6 +237,10 @@ impl Field {
                 _ => {}
             }
         }
+    }
+
+    fn lock(&mut self, piece: FallingPiece) -> u32 {
+        self.place(piece);
         let mut cleared = 0;
         for (row, cells) in self.rows.iter_mut().enumerate() {
             if *cells == FULL_ROW {
@@ -279,6 +291,7 @@ pub struct Game<'a> {
     combo: u32,
     grade: Grade,
     gm_checks: u8,
+    ending: Option<EndingClock>,
 }
 
 impl Game<'static> {
@@ -332,7 +345,7 @@ impl<'a> Game<'a> {
         input: Input,
     ) -> Self {
         let field = Field::default();
-        let state = Self::spawn(&field, first, input, mode.gravity(0));
+        let state = Self::spawn(&field, first, input, mode.gravity(0), false);
         Self {
             mode,
             field,
@@ -349,11 +362,40 @@ impl<'a> Game<'a> {
             combo: 1,
             grade: Grade::default(),
             gm_checks: 0,
+            ending: None,
         }
     }
 
     /// Apply held buttons for one game update. An error leaves the state unchanged.
     pub fn step(&mut self, input: Input) -> Result<(), StepError> {
+        // Stage the ending tick so a missing piece in a scripted run leaves
+        // both the playfield and credits at the same point for the caller.
+        let mut ending = self.ending;
+        if let Some(clock) = ending.as_mut() {
+            if matches!(self.state, State::Finished) {
+                return Err(StepError::Finished);
+            }
+            match clock.advance(input.has(Input::Start)) {
+                EndingTick::Play => {}
+                EndingTick::Wait => {
+                    self.ending = ending;
+                    self.previous_input = input;
+                    return Ok(());
+                }
+                EndingTick::Finish => {
+                    if let State::Active { piece, .. }
+                    | State::Locking { piece, .. }
+                    | State::CreditsTopOut(Some(piece)) = self.state
+                    {
+                        self.field.place(piece);
+                    }
+                    self.ending = ending;
+                    self.state = State::Finished;
+                    self.previous_input = input;
+                    return Ok(());
+                }
+            }
+        }
         self.state = match self.state {
             State::Active { piece, remaining } => self.update_active(piece, remaining, input),
             State::Locking {
@@ -383,18 +425,33 @@ impl<'a> Game<'a> {
                 self.piece_count += 1;
                 self.fall_fraction = 0;
                 self.soft_drop_frames = 0;
-                Self::spawn(&self.field, next, input, self.mode.gravity(self.level))
+                Self::spawn(
+                    &self.field,
+                    next,
+                    input,
+                    self.mode.gravity(self.level),
+                    matches!(ending, Some(EndingClock::Credits(_))),
+                )
             }
-            State::Finished { .. } => return Err(StepError::Finished),
+            State::CreditsTopOut(piece) => {
+                if let Some(piece) = piece {
+                    self.field.place(piece);
+                }
+                State::CreditsTopOut(None)
+            }
+            State::Finished => return Err(StepError::Finished),
         };
+        if ending.is_some() {
+            self.ending = ending;
+        }
         self.previous_input = input;
-        if !matches!(self.state, State::Finished { .. }) {
+        if self.ending.is_none() && !matches!(self.state, State::Finished) {
             self.clock_frames += 1;
         }
         Ok(())
     }
 
-    fn spawn(field: &Field, kind: Piece, input: Input, gravity: u16) -> State {
+    fn spawn(field: &Field, kind: Piece, input: Input, gravity: u16, credits: bool) -> State {
         let mut piece = FallingPiece::new(kind);
         let turn = if input.has(Input::A | Input::C) {
             1
@@ -408,8 +465,10 @@ impl<'a> Game<'a> {
             piece = rotated;
         }
         if !field.fits(piece) {
-            return State::Finished {
-                show_preview: false,
+            return if credits {
+                State::CreditsTopOut(Some(piece))
+            } else {
+                State::Finished
             };
         }
         State::Active {
@@ -525,12 +584,21 @@ impl<'a> Game<'a> {
 
     fn commit(&mut self, piece: FallingPiece) -> State {
         let rows = self.field.lock(piece);
-        let lines = rows.count_ones();
-        if lines == 0 {
-            self.combo = 1;
+        if rows == 0 {
+            if self.ending.is_none() {
+                self.combo = 1;
+            }
             return State::EntryDelay(ENTRY_DELAY);
         }
+        let clearing = State::Clearing {
+            rows,
+            remaining: CLEAR_DELAY,
+        };
+        if self.ending.is_some() {
+            return clearing;
+        }
 
+        let lines = rows.count_ones();
         let previous = self.level;
         self.level += lines as u16;
         self.combo += 2 * (lines - 1);
@@ -559,12 +627,14 @@ impl<'a> Game<'a> {
             if self.score >= 126_000 && self.clock_frames <= 48_599 && self.gm_checks == 3 {
                 self.grade = Grade::GM;
             }
-            return State::Finished { show_preview: true };
+            self.ending = Some(EndingClock::new(self.grade == Grade::GM));
         }
-        State::Clearing {
-            rows,
-            remaining: CLEAR_DELAY,
-        }
+        clearing
+    }
+
+    /// The ending triggered by the level-999 clear, if reached.
+    pub fn ending(&self) -> Option<Ending> {
+        self.ending.map(EndingClock::observe)
     }
 
     /// The default landing guide, visible below level 100 while the piece can
@@ -592,7 +662,8 @@ impl<'a> Game<'a> {
             State::Locking { piece, .. } => (Phase::Locking, Some(piece)),
             State::Clearing { .. } => (Phase::Clear, None),
             State::EntryDelay(_) | State::EntryEnd | State::Spawn => (Phase::Entry, None),
-            State::Finished { .. } => (Phase::Finished, None),
+            State::CreditsTopOut(_) => (Phase::Credits, None),
+            State::Finished => (Phase::Finished, None),
         };
         Observation {
             board_rows: self.field.rows,
@@ -601,12 +672,7 @@ impl<'a> Game<'a> {
                 kind: piece.kind,
                 cells: piece.cells(),
             }),
-            next: if matches!(
-                self.state,
-                State::Finished {
-                    show_preview: false
-                }
-            ) {
+            next: if matches!(phase, Phase::Credits | Phase::Finished) {
                 None
             } else {
                 self.upcoming.peek()

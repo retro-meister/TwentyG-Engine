@@ -23,7 +23,7 @@ fn observation_fields(actual: Observation) -> [(&'static str, Value); 8] {
         Phase::Locking => "locking",
         Phase::Clear => "clear",
         Phase::Entry => "entry",
-        Phase::Finished => "finished",
+        Phase::Credits | Phase::Finished => "finished",
     };
     let active = actual.active.map(|piece| {
         json!({
@@ -76,7 +76,14 @@ fn decode_input(mask: &Value) -> Input {
 }
 
 fn frame_values(game: &Game<'_>) -> [Value; 8] {
-    observation_fields(game.observe()).map(|(_, value)| value)
+    let mut fields = observation_fields(game.observe());
+    if game.ending().is_some() {
+        // The port protocol labels the ranked cutoff as finished even when
+        // the ending will still process line clears or accept inputs.
+        fields[1].1 = json!("finished");
+        fields[3].1 = Value::Null;
+    }
+    fields.map(|(_, value)| value)
 }
 
 fn replay(mode: Mode, name: &str) {

@@ -1,8 +1,9 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use macroquad::prelude::*;
+use twentyg_engine::policy::Bot;
 use twentyg_engine::{
-    Cell, Game, HEIGHT, Input, Mode, Observation, Phase, Piece, SPAWN_COLUMN, WIDTH,
+    Cell, Ending, Game, HEIGHT, Input, Mode, Observation, Phase, Piece, SPAWN_COLUMN, WIDTH,
 };
 
 const FRAME_SECONDS: f64 = 1.0 / 59.826_097_856_5;
@@ -13,6 +14,9 @@ const SIDE: f32 = 380.0;
 const SIDE_WIDTH: f32 = 286.0;
 const CONTROLS_Y: f32 = BOARD.y + 184.0;
 const ACTION_Y: f32 = CONTROLS_Y + 182.0;
+const DEMO_SEED: u16 = 11_317;
+const BOT_SPEEDS: [f64; 9] = [0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0];
+const REAL_TIME: usize = 2;
 
 const BACKGROUND: Color = color_u8!(16, 21, 25, 255);
 const PANEL: Color = color_u8!(23, 31, 36, 255);
@@ -44,37 +48,54 @@ struct Session {
     screen: Screen,
     elapsed: f64,
     pending: Input,
+    bot: Option<BotPlayback>,
+}
+
+struct BotPlayback {
+    speed: usize,
+    dragging: bool,
+    controller: Bot,
 }
 
 impl Session {
-    fn new(mode: Mode) -> Self {
-        let seed = rand::gen_range(0_u32, 1 << 16) as u16;
+    fn new(mode: Mode, bot_speed: Option<usize>) -> Self {
+        let seed = if bot_speed.is_some() {
+            DEMO_SEED
+        } else {
+            rand::gen_range(0_u32, 1 << 16) as u16
+        };
         Self {
             mode,
             game: Game::seeded(mode, seed),
             screen: Screen::Ready,
             elapsed: 0.0,
             pending: Input::Neutral,
+            bot: bot_speed.map(|speed| BotPlayback {
+                speed,
+                dragging: false,
+                controller: Bot::default(),
+            }),
         }
     }
 
     fn act(&mut self, action: Action) {
+        let bot_speed = self.bot.as_ref().map(|bot| bot.speed);
         match action {
             Action::TogglePlay => {
                 self.screen = match self.screen {
                     Screen::Ready | Screen::Paused => Screen::Playing,
                     Screen::Playing => Screen::Paused,
                     Screen::Finished => {
-                        *self = Self::new(self.mode);
+                        *self = Self::new(self.mode, bot_speed);
                         Screen::Playing
                     }
                 };
             }
             Action::Restart => {
-                *self = Self::new(self.mode);
+                *self = Self::new(self.mode, bot_speed);
                 self.screen = Screen::Playing;
             }
-            Action::Select(mode) if mode != self.mode => *self = Self::new(mode),
+            Action::Select(mode) if mode != self.mode => *self = Self::new(mode, bot_speed),
             Action::Select(_) => return,
         }
         self.elapsed = 0.0;
@@ -88,15 +109,35 @@ impl Session {
         // Keep short taps until the next game tick on high-refresh displays.
         self.pending = self.pending | pressed;
         // Avoid advancing through a long burst of stale input after a stall.
-        self.elapsed += seconds.min(0.1);
+        let rate = self.bot.as_ref().map_or(1.0, |bot| BOT_SPEEDS[bot.speed]);
+        self.elapsed += seconds.min(0.1) * rate;
         while self.elapsed >= FRAME_SECONDS {
+            let human_input = held | self.pending;
+            let input = self.bot.as_mut().map_or(human_input, |bot| {
+                let skip = if is_key_down(KeyCode::Space) {
+                    Input::Start
+                } else {
+                    Input::Neutral
+                };
+                bot.controller.input(&self.game) | skip
+            });
             self.game
-                .step(held | self.pending)
+                .step(input)
                 .expect("a running seeded game can advance");
             self.elapsed -= FRAME_SECONDS;
             self.pending = Input::Neutral;
-            if self.game.observe().phase == Phase::Finished {
+            let observed = self.game.observe();
+            if observed.phase == Phase::Finished {
                 self.screen = Screen::Finished;
+                if self.bot.is_some() {
+                    println!(
+                        "Bot finished at level {}, grade {}, score {}, after {} game frames",
+                        observed.level,
+                        observed.grade.label(),
+                        observed.score,
+                        observed.clock_frames
+                    );
+                }
                 break;
             }
         }
@@ -229,6 +270,27 @@ fn board_cell([x, y]: Cell) -> Option<Vec2> {
     })
 }
 
+fn draw_credits(canvas: &Canvas, progress: f32, opacity: f32) {
+    let entries = [
+        ("CREDITS", 20),
+        ("TwentyG Engine", 28),
+        ("Rules reference", 18),
+        ("tgmj-decomp", 22),
+        ("Grand Master", 30),
+    ];
+    let spacing = 77.0;
+    let distance = BOARD.h * 0.5 + (entries.len() - 1) as f32 * spacing;
+    let bottom = BOARD.y + BOARD.h;
+    for (i, (label, size)) in entries.into_iter().enumerate() {
+        let baseline = bottom + i as f32 * spacing - distance * progress;
+        if (BOARD.y + f32::from(size)..bottom).contains(&baseline) {
+            let mut color = if i == entries.len() - 1 { ACCENT } else { TEXT };
+            color.a = opacity * 0.55;
+            canvas.centered(label, BOARD.x + BOARD.w / 2.0, baseline, size, color);
+        }
+    }
+}
+
 fn draw_board(canvas: &Canvas, game: &Game<'_>, observation: Observation) {
     canvas.panel(
         Rect::new(BOARD.x - 6.0, BOARD.y - 6.0, BOARD.w + 12.0, BOARD.h + 12.0),
@@ -237,14 +299,30 @@ fn draw_board(canvas: &Canvas, game: &Game<'_>, observation: Observation) {
     canvas.rect(BOARD, WELL);
     for (y, row) in game.locked_pieces().iter().enumerate() {
         for (x, piece) in row.iter().enumerate() {
-            let left = BOARD.x + x as f32 * BLOCK;
-            let top = BOARD.y + y as f32 * BLOCK;
-            if let Some(piece) = piece {
-                canvas.tile(left, top, BLOCK, piece_color(*piece));
-            } else {
+            if piece.is_none() {
                 canvas.rect(
-                    Rect::new(left + 1.0, top + 1.0, BLOCK - 2.0, BLOCK - 2.0),
+                    Rect::new(
+                        BOARD.x + x as f32 * BLOCK + 1.0,
+                        BOARD.y + y as f32 * BLOCK + 1.0,
+                        BLOCK - 2.0,
+                        BLOCK - 2.0,
+                    ),
                     GRID,
+                );
+            }
+        }
+    }
+    if let Some(Ending::Credits { progress, opacity }) = game.ending() {
+        draw_credits(canvas, progress, opacity);
+    }
+    for (y, row) in game.locked_pieces().iter().enumerate() {
+        for (x, piece) in row.iter().enumerate() {
+            if let Some(piece) = piece {
+                canvas.tile(
+                    BOARD.x + x as f32 * BLOCK,
+                    BOARD.y + y as f32 * BLOCK,
+                    BLOCK,
+                    piece_color(*piece),
                 );
             }
         }
@@ -300,7 +378,45 @@ fn draw_playfield_hud(canvas: &Canvas, observation: Observation) {
     );
 }
 
-fn draw_sidebar(canvas: &Canvas, observation: Observation) {
+fn slider(canvas: &Canvas, bot: &mut BotPlayback) {
+    let left = SIDE + 22.0;
+    let width = SIDE_WIDTH - 44.0;
+    let y = CONTROLS_Y + 93.0;
+    let last = BOT_SPEEDS.len() - 1;
+    let hit_area = Rect::new(left - 8.0, y - 14.0, width + 16.0, 28.0);
+    let clicked = is_mouse_button_pressed(MouseButton::Left) && hit_area.contains(canvas.pointer);
+    bot.dragging = (bot.dragging || clicked) && is_mouse_button_down(MouseButton::Left);
+    if clicked || bot.dragging {
+        let position = ((canvas.pointer.x - left) / width).clamp(0.0, 1.0);
+        bot.speed = (position * last as f32).round() as usize;
+    }
+
+    canvas.text("Speed", left, CONTROLS_Y + 63.0, 20, TEXT);
+    canvas.centered(
+        &format!("{}x", BOT_SPEEDS[bot.speed]),
+        left + width - 20.0,
+        CONTROLS_Y + 63.0,
+        24,
+        ACCENT,
+    );
+    canvas.rect(Rect::new(left, y - 2.0, width, 4.0), EDGE);
+    let selected = width * bot.speed as f32 / last as f32;
+    canvas.rect(Rect::new(left, y - 2.0, selected, 4.0), ACCENT);
+    let thumb = canvas.origin + vec2(left + selected, y) * canvas.scale;
+    draw_circle(thumb.x, thumb.y, 7.0 * canvas.scale, ACCENT);
+    for (index, label) in [(0, "0.5x"), (2, "1x"), (4, "2x"), (6, "4x"), (8, "8x")] {
+        canvas.centered(
+            label,
+            left + width * index as f32 / last as f32,
+            y + 26.0,
+            15,
+            MUTED,
+        );
+    }
+    canvas.text("P / Esc to pause", left, CONTROLS_Y + 148.0, 17, MUTED);
+}
+
+fn draw_sidebar(canvas: &Canvas, observation: Observation, bot: Option<&mut BotPlayback>) {
     let stats_y = BOARD.y - 6.0;
     canvas.panel(Rect::new(SIDE, stats_y, SIDE_WIDTH, 174.0), PANEL);
     canvas.rect(
@@ -336,6 +452,11 @@ fn draw_sidebar(canvas: &Canvas, observation: Observation) {
     }
 
     canvas.panel(Rect::new(SIDE, CONTROLS_Y, SIDE_WIDTH, 166.0), PANEL);
+    if let Some(bot) = bot {
+        canvas.text("BOT PLAYBACK", SIDE + 20.0, CONTROLS_Y + 29.0, 18, MUTED);
+        slider(canvas, bot);
+        return;
+    }
     canvas.text("CONTROLS", SIDE + 20.0, CONTROLS_Y + 29.0, 18, MUTED);
     for (index, (action, keys)) in [
         ("Move", "Left / Right"),
@@ -352,7 +473,7 @@ fn draw_sidebar(canvas: &Canvas, observation: Observation) {
     }
 }
 
-fn draw(canvas: &Canvas, session: &Session) -> Option<Action> {
+fn draw(canvas: &Canvas, session: &mut Session) -> Option<Action> {
     let observation = session.game.observe();
     canvas.tile(54.0, 48.0, 15.0, ACCENT);
     canvas.tile(54.0, 63.0, 15.0, ACCENT);
@@ -371,7 +492,32 @@ fn draw(canvas: &Canvas, session: &Session) -> Option<Action> {
 
     draw_board(canvas, &session.game, observation);
     draw_playfield_hud(canvas, observation);
-    draw_sidebar(canvas, observation);
+    draw_sidebar(canvas, observation, session.bot.as_mut());
+    if session.screen != Screen::Finished {
+        match session.game.ending() {
+            Some(Ending::Credits { .. }) => {
+                let y = ACTION_Y + 84.0;
+                if observation.phase == Phase::Credits {
+                    canvas.text("Top-out · credits continue", SIDE, y, 20, ACCENT);
+                }
+                canvas.text(
+                    "Hold Space to speed up credits",
+                    SIDE,
+                    if observation.phase == Phase::Credits {
+                        y + 24.0
+                    } else {
+                        y
+                    },
+                    17,
+                    MUTED,
+                );
+            }
+            Some(Ending::Excellent) => {
+                canvas.text("Excellent · Level 999", SIDE, ACTION_Y + 84.0, 20, ACCENT)
+            }
+            None => {}
+        }
+    }
 
     if canvas.button(
         Rect::new(SIDE + 145.0, ACTION_Y, 141.0, 52.0),
@@ -417,6 +563,7 @@ fn game_buttons(check: fn(KeyCode) -> bool) -> Input {
         (KeyCode::Down, Input::Down),
         (KeyCode::Z, Input::A),
         (KeyCode::X, Input::B),
+        (KeyCode::Space, Input::Start),
     ] {
         if check(key) {
             buttons = buttons | button;
@@ -439,6 +586,18 @@ fn window() -> Conf {
     }
 }
 
+fn bot_mode() -> bool {
+    let mut args = std::env::args().skip(1);
+    match (args.next().as_deref(), args.next()) {
+        (None, _) => false,
+        (Some("--bot"), None) => true,
+        _ => {
+            eprintln!("Usage: play [--bot]");
+            std::process::exit(2);
+        }
+    }
+}
+
 #[macroquad::main(window)]
 async fn main() {
     let seed = SystemTime::now()
@@ -446,7 +605,11 @@ async fn main() {
         .unwrap_or_default();
     rand::srand(seed.as_nanos() as u64);
 
-    let mut session = Session::new(Mode::Master);
+    let watch_bot = bot_mode();
+    let mut session = Session::new(Mode::Master, watch_bot.then_some(REAL_TIME));
+    if watch_bot {
+        session.act(Action::TogglePlay);
+    }
     let mut last_frame = get_time();
     loop {
         let now = get_time();
@@ -472,7 +635,7 @@ async fn main() {
         }
         last_frame = now;
         clear_background(BACKGROUND);
-        if let Some(action) = draw(&Canvas::fit(), &session) {
+        if let Some(action) = draw(&Canvas::fit(), &mut session) {
             session.act(action);
         }
         next_frame().await;
