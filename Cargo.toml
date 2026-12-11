@@ -1,0 +1,18 @@
+[package]
+name = "twentyg-engine"
+version = "0.1.0"
+edition = "2024"
+
+[features]
+gui = ["dep:macroquad"]
+
+[dependencies]
+macroquad = { version = "0.4.16", optional = true, default-features = false }
+
+[[bin]]
+name = "play"
+path = "src/bin/play.rs"
+required-features = ["gui"]
+
+[dev-dependencies]
+serde_json = "1"

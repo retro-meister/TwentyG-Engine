@@ -1,0 +1,1383 @@
+{
+  "initial": {
+    "version": 1,
+    "ok": true,
+    "tick": 35,
+    "clock_frames": 2,
+    "mode": "20g",
+    "phase": "active",
+    "board_rows": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "active": {
+      "number": 1,
+      "kind": "L",
+      "cells": [
+        [
+          3,
+          18
+        ],
+        [
+          4,
+          18
+        ],
+        [
+          5,
+          18
+        ],
+        [
+          3,
+          19
+        ]
+      ]
+    },
+    "next": "O",
+    "level": 0,
+    "score": 0,
+    "grade": "9"
+  },
+  "steps": [
+    {
+      "buttons": [
+        "down"
+      ],
+      "observation": {
+        "version": 1,
+        "ok": true,
+        "tick": 36,
+        "clock_frames": 3,
+        "mode": "20g",
+        "phase": "locking",
+        "board_rows": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "active": {
+          "number": 1,
+          "kind": "L",
+          "cells": [
+            [
+              3,
+              18
+            ],
+            [
+              4,
+              18
+            ],
+            [
+              5,
+              18
+            ],
+            [
+              3,
+              19
+            ]
+          ]
+        },
+        "next": "O",
+        "level": 0,
+        "score": 0,
+        "grade": "9"
+      }
+    },
+    {
+      "buttons": [],
+      "observation": {
+        "version": 1,
+        "ok": true,
+        "tick": 37,
+        "clock_frames": 4,
+        "mode": "20g",
+        "phase": "locking",
+        "board_rows": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "active": {
+          "number": 1,
+          "kind": "L",
+          "cells": [
+            [
+              3,
+              18
+            ],
+            [
+              4,
+              18
+            ],
+            [
+              5,
+              18
+            ],
+            [
+              3,
+              19
+            ]
+          ]
+        },
+        "next": "O",
+        "level": 0,
+        "score": 0,
+        "grade": "9"
+      }
+    },
+    {
+      "buttons": [],
+      "observation": {
+        "version": 1,
+        "ok": true,
+        "tick": 38,
+        "clock_frames": 5,
+        "mode": "20g",
+        "phase": "locking",
+        "board_rows": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "active": {
+          "number": 1,
+          "kind": "L",
+          "cells": [
+            [
+              3,
+              18
+            ],
+            [
+              4,
+              18
+            ],
+            [
+              5,
+              18
+            ],
+            [
+              3,
+              19
+            ]
+          ]
+        },
+        "next": "O",
+        "level": 0,
+        "score": 0,
+        "grade": "9"
+      }
+    },
+    {
+      "buttons": [],
+      "observation": {
+        "version": 1,
+        "ok": true,
+        "tick": 39,
+        "clock_frames": 6,
+        "mode": "20g",
+        "phase": "locking",
+        "board_rows": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "active": {
+          "number": 1,
+          "kind": "L",
+          "cells": [
+            [
+              3,
+              18
+            ],
+            [
+              4,
+              18
+            ],
+            [
+              5,
+              18
+            ],
+            [
+              3,
+              19
+            ]
+          ]
+        },
+        "next": "O",
+        "level": 0,
+        "score": 0,
+        "grade": "9"
+      }
+    },
+    {
+      "buttons": [],
+      "observation": {
+        "version": 1,
+        "ok": true,
+        "tick": 40,
+        "clock_frames": 7,
+        "mode": "20g",
+        "phase": "entry",
+        "board_rows": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          56,
+          8
+        ],
+        "active": null,
+        "next": "O",
+        "level": 0,
+        "score": 0,
+        "grade": "9"
+      }
+    },
+    {
+      "buttons": [],
+      "observation": {
+        "version": 1,
+        "ok": true,
+        "tick": 41,
+        "clock_frames": 8,
+        "mode": "20g",
+        "phase": "entry",
+        "board_rows": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          56,
+          8
+        ],
+        "active": null,
+        "next": "O",
+        "level": 0,
+        "score": 0,
+        "grade": "9"
+      }
+    },
+    {
+      "buttons": [],
+      "observation": {
+        "version": 1,
+        "ok": true,
+        "tick": 42,
+        "clock_frames": 9,
+        "mode": "20g",
+        "phase": "entry",
+        "board_rows": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          56,
+          8
+        ],
+        "active": null,
+        "next": "O",
+        "level": 0,
+        "score": 0,
+        "grade": "9"
+      }
+    },
+    {
+      "buttons": [],
+      "observation": {
+        "version": 1,
+        "ok": true,
+        "tick": 43,
+        "clock_frames": 10,
+        "mode": "20g",
+        "phase": "entry",
+        "board_rows": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          56,
+          8
+        ],
+        "active": null,
+        "next": "O",
+        "level": 0,
+        "score": 0,
+        "grade": "9"
+      }
+    },
+    {
+      "buttons": [],
+      "observation": {
+        "version": 1,
+        "ok": true,
+        "tick": 44,
+        "clock_frames": 11,
+        "mode": "20g",
+        "phase": "entry",
+        "board_rows": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          56,
+          8
+        ],
+        "active": null,
+        "next": "O",
+        "level": 0,
+        "score": 0,
+        "grade": "9"
+      }
+    },
+    {
+      "buttons": [],
+      "observation": {
+        "version": 1,
+        "ok": true,
+        "tick": 45,
+        "clock_frames": 12,
+        "mode": "20g",
+        "phase": "entry",
+        "board_rows": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          56,
+          8
+        ],
+        "active": null,
+        "next": "O",
+        "level": 0,
+        "score": 0,
+        "grade": "9"
+      }
+    },
+    {
+      "buttons": [],
+      "observation": {
+        "version": 1,
+        "ok": true,
+        "tick": 46,
+        "clock_frames": 13,
+        "mode": "20g",
+        "phase": "entry",
+        "board_rows": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          56,
+          8
+        ],
+        "active": null,
+        "next": "O",
+        "level": 0,
+        "score": 0,
+        "grade": "9"
+      }
+    },
+    {
+      "buttons": [],
+      "observation": {
+        "version": 1,
+        "ok": true,
+        "tick": 47,
+        "clock_frames": 14,
+        "mode": "20g",
+        "phase": "entry",
+        "board_rows": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          56,
+          8
+        ],
+        "active": null,
+        "next": "O",
+        "level": 0,
+        "score": 0,
+        "grade": "9"
+      }
+    },
+    {
+      "buttons": [],
+      "observation": {
+        "version": 1,
+        "ok": true,
+        "tick": 48,
+        "clock_frames": 15,
+        "mode": "20g",
+        "phase": "entry",
+        "board_rows": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          56,
+          8
+        ],
+        "active": null,
+        "next": "O",
+        "level": 0,
+        "score": 0,
+        "grade": "9"
+      }
+    },
+    {
+      "buttons": [],
+      "observation": {
+        "version": 1,
+        "ok": true,
+        "tick": 49,
+        "clock_frames": 16,
+        "mode": "20g",
+        "phase": "entry",
+        "board_rows": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          56,
+          8
+        ],
+        "active": null,
+        "next": "O",
+        "level": 0,
+        "score": 0,
+        "grade": "9"
+      }
+    },
+    {
+      "buttons": [],
+      "observation": {
+        "version": 1,
+        "ok": true,
+        "tick": 50,
+        "clock_frames": 17,
+        "mode": "20g",
+        "phase": "entry",
+        "board_rows": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          56,
+          8
+        ],
+        "active": null,
+        "next": "O",
+        "level": 0,
+        "score": 0,
+        "grade": "9"
+      }
+    },
+    {
+      "buttons": [],
+      "observation": {
+        "version": 1,
+        "ok": true,
+        "tick": 51,
+        "clock_frames": 18,
+        "mode": "20g",
+        "phase": "entry",
+        "board_rows": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          56,
+          8
+        ],
+        "active": null,
+        "next": "O",
+        "level": 0,
+        "score": 0,
+        "grade": "9"
+      }
+    },
+    {
+      "buttons": [],
+      "observation": {
+        "version": 1,
+        "ok": true,
+        "tick": 52,
+        "clock_frames": 19,
+        "mode": "20g",
+        "phase": "entry",
+        "board_rows": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          56,
+          8
+        ],
+        "active": null,
+        "next": "O",
+        "level": 0,
+        "score": 0,
+        "grade": "9"
+      }
+    },
+    {
+      "buttons": [],
+      "observation": {
+        "version": 1,
+        "ok": true,
+        "tick": 53,
+        "clock_frames": 20,
+        "mode": "20g",
+        "phase": "entry",
+        "board_rows": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          56,
+          8
+        ],
+        "active": null,
+        "next": "O",
+        "level": 0,
+        "score": 0,
+        "grade": "9"
+      }
+    },
+    {
+      "buttons": [],
+      "observation": {
+        "version": 1,
+        "ok": true,
+        "tick": 54,
+        "clock_frames": 21,
+        "mode": "20g",
+        "phase": "entry",
+        "board_rows": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          56,
+          8
+        ],
+        "active": null,
+        "next": "O",
+        "level": 0,
+        "score": 0,
+        "grade": "9"
+      }
+    },
+    {
+      "buttons": [],
+      "observation": {
+        "version": 1,
+        "ok": true,
+        "tick": 55,
+        "clock_frames": 22,
+        "mode": "20g",
+        "phase": "entry",
+        "board_rows": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          56,
+          8
+        ],
+        "active": null,
+        "next": "O",
+        "level": 0,
+        "score": 0,
+        "grade": "9"
+      }
+    },
+    {
+      "buttons": [],
+      "observation": {
+        "version": 1,
+        "ok": true,
+        "tick": 56,
+        "clock_frames": 23,
+        "mode": "20g",
+        "phase": "entry",
+        "board_rows": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          56,
+          8
+        ],
+        "active": null,
+        "next": "O",
+        "level": 0,
+        "score": 0,
+        "grade": "9"
+      }
+    },
+    {
+      "buttons": [],
+      "observation": {
+        "version": 1,
+        "ok": true,
+        "tick": 57,
+        "clock_frames": 24,
+        "mode": "20g",
+        "phase": "entry",
+        "board_rows": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          56,
+          8
+        ],
+        "active": null,
+        "next": "O",
+        "level": 0,
+        "score": 0,
+        "grade": "9"
+      }
+    },
+    {
+      "buttons": [],
+      "observation": {
+        "version": 1,
+        "ok": true,
+        "tick": 58,
+        "clock_frames": 25,
+        "mode": "20g",
+        "phase": "entry",
+        "board_rows": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          56,
+          8
+        ],
+        "active": null,
+        "next": "O",
+        "level": 0,
+        "score": 0,
+        "grade": "9"
+      }
+    },
+    {
+      "buttons": [],
+      "observation": {
+        "version": 1,
+        "ok": true,
+        "tick": 59,
+        "clock_frames": 26,
+        "mode": "20g",
+        "phase": "entry",
+        "board_rows": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          56,
+          8
+        ],
+        "active": null,
+        "next": "O",
+        "level": 0,
+        "score": 0,
+        "grade": "9"
+      }
+    },
+    {
+      "buttons": [],
+      "observation": {
+        "version": 1,
+        "ok": true,
+        "tick": 60,
+        "clock_frames": 27,
+        "mode": "20g",
+        "phase": "entry",
+        "board_rows": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          56,
+          8
+        ],
+        "active": null,
+        "next": "O",
+        "level": 0,
+        "score": 0,
+        "grade": "9"
+      }
+    },
+    {
+      "buttons": [],
+      "observation": {
+        "version": 1,
+        "ok": true,
+        "tick": 61,
+        "clock_frames": 28,
+        "mode": "20g",
+        "phase": "entry",
+        "board_rows": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          56,
+          8
+        ],
+        "active": null,
+        "next": "O",
+        "level": 0,
+        "score": 0,
+        "grade": "9"
+      }
+    },
+    {
+      "buttons": [],
+      "observation": {
+        "version": 1,
+        "ok": true,
+        "tick": 62,
+        "clock_frames": 29,
+        "mode": "20g",
+        "phase": "entry",
+        "board_rows": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          56,
+          8
+        ],
+        "active": null,
+        "next": "O",
+        "level": 0,
+        "score": 0,
+        "grade": "9"
+      }
+    },
+    {
+      "buttons": [],
+      "observation": {
+        "version": 1,
+        "ok": true,
+        "tick": 63,
+        "clock_frames": 30,
+        "mode": "20g",
+        "phase": "entry",
+        "board_rows": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          56,
+          8
+        ],
+        "active": null,
+        "next": "O",
+        "level": 0,
+        "score": 0,
+        "grade": "9"
+      }
+    },
+    {
+      "buttons": [],
+      "observation": {
+        "version": 1,
+        "ok": true,
+        "tick": 64,
+        "clock_frames": 31,
+        "mode": "20g",
+        "phase": "entry",
+        "board_rows": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          56,
+          8
+        ],
+        "active": null,
+        "next": "O",
+        "level": 0,
+        "score": 0,
+        "grade": "9"
+      }
+    },
+    {
+      "buttons": [],
+      "observation": {
+        "version": 1,
+        "ok": true,
+        "tick": 65,
+        "clock_frames": 32,
+        "mode": "20g",
+        "phase": "entry",
+        "board_rows": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          56,
+          8
+        ],
+        "active": null,
+        "next": "O",
+        "level": 1,
+        "score": 0,
+        "grade": "9"
+      }
+    },
+    {
+      "buttons": [],
+      "observation": {
+        "version": 1,
+        "ok": true,
+        "tick": 66,
+        "clock_frames": 33,
+        "mode": "20g",
+        "phase": "entry",
+        "board_rows": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          56,
+          8
+        ],
+        "active": null,
+        "next": "O",
+        "level": 1,
+        "score": 0,
+        "grade": "9"
+      }
+    },
+    {
+      "buttons": [],
+      "observation": {
+        "version": 1,
+        "ok": true,
+        "tick": 67,
+        "clock_frames": 34,
+        "mode": "20g",
+        "phase": "active",
+        "board_rows": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          56,
+          8
+        ],
+        "active": {
+          "number": 2,
+          "kind": "O",
+          "cells": [
+            [
+              4,
+              16
+            ],
+            [
+              5,
+              16
+            ],
+            [
+              4,
+              17
+            ],
+            [
+              5,
+              17
+            ]
+          ]
+        },
+        "next": "J",
+        "level": 1,
+        "score": 0,
+        "grade": "9"
+      }
+    }
+  ]
+}
