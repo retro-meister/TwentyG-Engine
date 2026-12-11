@@ -129,15 +129,13 @@ impl RaceRun {
                 let sources = [(forecast(&self.game), Entry::default())];
                 let moves = self.decode(&sources, &answers[0])?;
                 let choices = shortlist(&self.game, moves, self.tuning);
-                if cfg!(feature = "entry-preview") {
-                    self.apply_active(&super::choose_move(choices, self.tuning));
-                } else if let Some(win) = choices
-                    .iter()
-                    .find(|choice| choice.after.grade == Grade::GM)
+                if cfg!(feature = "entry-preview")
+                    || choices.is_empty()
+                    || choices.iter().any(|c| {
+                        c.after.ending.is_some() || super::can_preview_finish(&c.after, self.tuning)
+                    })
                 {
-                    self.apply_active(&win.inputs);
-                } else if choices.is_empty() {
-                    self.apply_active(&[]);
+                    self.apply_active(&super::choose_move(choices, self.tuning));
                 } else {
                     let previews = choices
                         .into_iter()
@@ -337,6 +335,38 @@ mod tests {
     use super::*;
 
     #[test]
+    fn batched_master_finishes_with_the_visible_i() {
+        use crate::{ENTRY_DELAY, FULL_ROW, GM_CHECKPOINTS, HEIGHT, Piece, PieceStream};
+
+        let tuning = RaceTuning::for_mode(Mode::Master);
+        let position = || {
+            let mut before = Game::seeded(Mode::Master, 0);
+            before.state = State::EntryDelay(ENTRY_DELAY);
+            before.level = 997;
+            before.score = GM_CHECKPOINTS[2].1;
+            before.gm_checks = 3;
+            before.field.rows[HEIGHT - 1] = FULL_ROW ^ (0b1111 << 2);
+            before.upcoming = PieceStream::preview_only(Some(Piece::O));
+            let mut active = spawn(&before, Entry::default()).unwrap();
+            active.upcoming = PieceStream::scripted(&[Piece::I, Piece::T, Piece::L, Piece::Z]);
+            active
+        };
+        let mut run = RaceRun::new(Mode::Master, 0, tuning);
+        run.game = position();
+        let actual = complete(run);
+        let mut game = position();
+        let mut bot = Bot::new(Evaluation::Race(tuning));
+        let mut digest = OFFSET;
+        while !finished(&game) {
+            let input = bot.input(&game);
+            digest = (digest ^ u64::from(input.bits())).wrapping_mul(PRIME);
+            game.step(input).unwrap();
+        }
+        assert_eq!(game.grade, Grade::GM);
+        assert_eq!(actual, result(&game, 0, digest));
+    }
+
+    #[test]
     fn batched_race_replays_the_reference_inputs() {
         for (mode, seed) in [
             (Mode::TwentyG, 16152),
@@ -344,20 +374,26 @@ mod tests {
             (Mode::Master, 39745),
         ] {
             let tuning = RaceTuning::for_mode(mode);
-            let mut run = RaceRun::new(mode, seed, tuning);
-            while run.result().is_none() {
-                let answers: Vec<_> = run
-                    .queries()
-                    .iter()
-                    .map(|query| {
-                        let mut answer = [0; compact20g::BATCH_OUTPUT_WORDS];
-                        compact20g::search_batch(query, &mut answer);
-                        answer
-                    })
-                    .collect();
-                run.advance(&answers).unwrap();
-            }
-            assert_eq!(run.result().unwrap(), race_reference(mode, seed, tuning));
+            assert_eq!(
+                complete(RaceRun::new(mode, seed, tuning)),
+                race_reference(mode, seed, tuning)
+            );
         }
+    }
+
+    fn complete(mut run: RaceRun) -> RaceResult {
+        while run.result().is_none() {
+            let answers: Vec<_> = run
+                .queries()
+                .iter()
+                .map(|query| {
+                    let mut answer = [0; compact20g::BATCH_OUTPUT_WORDS];
+                    compact20g::search_batch(query, &mut answer);
+                    answer
+                })
+                .collect();
+            run.advance(&answers).unwrap();
+        }
+        run.result().unwrap()
     }
 }

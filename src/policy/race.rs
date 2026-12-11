@@ -144,13 +144,11 @@ pub(super) fn plan(game: &Game<'_>, tuning: RaceTuning) -> Vec<Input> {
 fn choose_move(choices: Vec<Choice>, tuning: RaceTuning) -> Vec<Input> {
     let mut best = None;
     for choice in choices {
-        let score = if choice.after.ending.is_some() {
-            if choice.after.grade == Grade::GM {
+        let score = if let Some(score) = finish_score(&choice.after, choice.value, tuning) {
+            if score == i64::MAX {
                 return choice.inputs;
             }
-            -500_000 + choice.value
-        } else if let Some(clock) = preview_finish(&choice.after, tuning) {
-            finish_priority(clock)
+            score
         } else if cfg!(feature = "entry-preview") {
             cpu_entry_preview(&choice.after, choice.value, tuning)
         } else if let Some(preview) = spawn(&choice.after, Entry::default()) {
@@ -458,9 +456,24 @@ fn finish_priority(clock: u32) -> i64 {
     i64::MAX / 8 - i64::from(clock)
 }
 
-fn preview_finish(after: &Game<'_>, tuning: RaceTuning) -> Option<u32> {
+fn finish_score(after: &Game<'_>, value: i64, tuning: RaceTuning) -> Option<i64> {
+    if after.ending.is_some() {
+        return Some(if after.grade == Grade::GM {
+            i64::MAX
+        } else {
+            -500_000 + value
+        });
+    }
+    preview_finish(after, tuning).map(finish_priority)
+}
+
+fn can_preview_finish(after: &Game<'_>, tuning: RaceTuning) -> bool {
     // One spawn and a four-line clear can reach 999 from level 994.
-    if tuning.finish_clear_cost == 0 || after.level < 994 || after.gm_checks != 3 {
+    tuning.finish_clear_cost != 0 && after.level >= 994 && after.gm_checks == 3
+}
+
+fn preview_finish(after: &Game<'_>, tuning: RaceTuning) -> Option<u32> {
+    if !can_preview_finish(after, tuning) {
         return None;
     }
     let mut roots = [[0; INPUT_WORDS]; compact20g::MAX_SPAWNS];

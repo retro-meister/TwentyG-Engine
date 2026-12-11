@@ -3,8 +3,7 @@
 use super::batch::{OFFSET, PRIME, finished};
 use super::compact20g::{self, INPUT_WORDS, MAX_SPAWNS, OUTPUT_WORDS, OVERFLOW};
 use super::{
-    Entry, RaceResult, RaceTuning, finish_priority, landing_state, preview_finish, query_input,
-    race_value, spawn,
+    Entry, RaceResult, RaceTuning, finish_score, landing_state, query_input, race_value, spawn,
 };
 use crate::policy::{Bot, Evaluation, settle_landing};
 use crate::{ENTRY_DELAY, Field, Game, Grade, Input, Mode, Piece, PieceStream, Randomizer, State};
@@ -275,11 +274,8 @@ fn preview_value<const LOW: bool>(
     let mut after = landing_state(game, word)?;
     after.soft_drop_frames = soft;
     settle_landing(&mut after);
-    if after.grade == Grade::GM {
-        return Some(i64::MAX);
-    }
-    if let Some(clock) = preview_finish(&after, tuning) {
-        return Some(finish_priority(clock));
+    if let Some(score) = finish_score(&after, value, tuning) {
+        return Some(score);
     }
     if cfg!(feature = "entry-preview") {
         return super::entry_preview(&after, value, tuning);
