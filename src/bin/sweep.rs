@@ -13,7 +13,7 @@ use twentyg_engine::policy::{
 use twentyg_engine::{Game, Grade, Mode, Phase};
 
 const USAGE: &str = "Usage: sweep <20g|master> <policy> <tune|holdout> <games> <300|500|999> [workers [offset]]\n\
-    Policies: baseline, checkpoint, checkpoint:WEIGHTS, race, race:WEIGHTS,tempo,stack, rollout, learned:WEIGHT_FILE, collect, audit\n\
+    Policies: baseline, checkpoint, checkpoint:WEIGHTS, race, race:WEIGHTS,tempo,stack[,clear_cost,stop_cost], rollout, learned:WEIGHT_FILE, collect, audit\n\
     WEIGHTS: early_score,early_tetris,early_danger,late_score,late_tetris,late_danger,relax_below\n\
     Usage: sweep trace <20g|master> <policy> <seed>\n\
     Usage: sweep landings <games> > fixtures.bin";
@@ -153,12 +153,17 @@ fn parse_evaluation(name: &str) -> Result<Evaluation, Box<dyn std::error::Error>
                 ("checkpoint", &[a, b, c, d, e, f, relax]) => Ok(Evaluation::Checkpoint(
                     CheckpointTuning::new([a, b, c], [d, e, f], relax),
                 )),
-                ("race", &[a, b, c, d, e, f, relax, tempo, stack]) => {
-                    Ok(Evaluation::Race(RaceTuning::new(
-                        CheckpointTuning::new([a, b, c], [d, e, f], relax),
-                        tempo,
-                        stack,
-                    )))
+                ("race", [a, b, c, d, e, f, relax, tempo, stack, strategy @ ..]) => {
+                    let (clear_cost, stop_cost) = match strategy {
+                        [] => (0, 0),
+                        &[clear_cost, stop_cost] => (clear_cost, stop_cost),
+                        _ => return Err(USAGE.into()),
+                    };
+                    let checkpoint = CheckpointTuning::new([*a, *b, *c], [*d, *e, *f], *relax);
+                    Ok(Evaluation::Race(
+                        RaceTuning::new(checkpoint, *tempo, *stack)
+                            .with_time_attack(clear_cost, stop_cost),
+                    ))
                 }
                 _ => Err(USAGE.into()),
             }

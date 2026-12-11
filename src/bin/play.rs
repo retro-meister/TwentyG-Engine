@@ -1,7 +1,7 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use macroquad::prelude::*;
-use twentyg_engine::policy::Bot;
+use twentyg_engine::policy::{Bot, Evaluation, RaceTuning};
 use twentyg_engine::{
     Cell, Ending, Game, HEIGHT, Input, Mode, Observation, Phase, Piece, SPAWN_COLUMN, WIDTH,
 };
@@ -78,7 +78,7 @@ impl Session {
             bot: bot_speed.map(|speed| BotPlayback {
                 speed,
                 dragging: false,
-                controller: Bot::default(),
+                controller: Bot::new(Evaluation::Race(RaceTuning::default())),
             }),
             seed,
             seed_choice,
@@ -93,7 +93,7 @@ impl Session {
         self.screen = Screen::Ready;
         if let Some(bot) = &mut self.bot {
             bot.dragging = false;
-            bot.controller = Bot::default();
+            bot.controller = Bot::new(Evaluation::Race(RaceTuning::default()));
         }
     }
 

@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use super::compact20g::{self, INPUT_WORDS, OUTPUT_WORDS};
 use super::{CheckpointTuning, board_value, forecast, settle_landing};
-use crate::{DAS_DELAY, GM_CHECKPOINTS, Game, Grade, Input, Piece, State};
+use crate::{DAS_DELAY, FULL_ROW, GM_CHECKPOINTS, Game, Grade, Input, Piece, State};
 
 mod batch;
 mod resident;
@@ -20,11 +20,13 @@ pub struct RaceTuning {
     checkpoint: CheckpointTuning,
     tempo: u16,
     stack: u16,
+    clear_cost: u16,
+    stop_cost: u16,
 }
 
 impl Default for RaceTuning {
     fn default() -> Self {
-        Self::new(CheckpointTuning::default(), 5, 0)
+        Self::new(CheckpointTuning::default(), 5, 60).with_time_attack(240, 150)
     }
 }
 
@@ -34,7 +36,16 @@ impl RaceTuning {
             checkpoint,
             tempo,
             stack,
+            clear_cost: 0,
+            stop_cost: 0,
         }
+    }
+
+    /// Price an additional clear animation and an unprepared level stop.
+    pub fn with_time_attack(mut self, clear_cost: u16, stop_cost: u16) -> Self {
+        self.clear_cost = clear_cost;
+        self.stop_cost = stop_cost;
+        self
     }
 }
 
@@ -389,6 +400,20 @@ fn race_value(origin: &Game<'_>, after: &Game<'_>, prior: u16, tuning: RaceTunin
     let mut value = i64::from(board_value(board, lines, Some((weights, pressure))));
     let elapsed = i64::from(after.clock_frames - origin.clock_frames);
     value += i64::from(tuning.tempo) * (40 * i64::from(lines) - elapsed);
+    if lines > 0 && after.level < 999 {
+        value -= i64::from(tuning.clear_cost);
+    }
+    if tuning.stop_cost != 0 {
+        let stop = (prior / 100 * 100 + 99).min(998);
+        if after.level <= stop && stop - after.level < 5 {
+            let distance = i64::from(stop - after.level);
+            let readiness = clear_readiness(&after.field);
+            value -= i64::from(tuning.stop_cost) * (2 - readiness) * (5 - distance) / 5;
+            if prior == stop {
+                value -= i64::from(tuning.stop_cost);
+            }
+        }
+    }
     let urgency = i64::from((needed / 20).clamp(1, weights.urgency_cap));
     value += i64::from(after.score - origin.score) * weights.points * urgency * i64::from(pressure)
         / ((i64::from(after.level) + 40) * 100);
@@ -412,9 +437,38 @@ fn race_value(origin: &Game<'_>, after: &Game<'_>, prior: u16, tuning: RaceTunin
     value
 }
 
+fn clear_readiness(field: &crate::Field) -> i64 {
+    let mut covered = field.hidden;
+    let mut readiness = 0;
+    for &row in &field.rows {
+        let missing = FULL_ROW & !row;
+        if missing & covered == 0 {
+            match missing.count_ones() {
+                1 => return 2,
+                2 => readiness = 1,
+                _ => {}
+            }
+        }
+        covered |= row;
+    }
+    readiness
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn level_stop_readiness_ignores_holes_covered_from_above() {
+        let mut field = crate::Field::default();
+        let bottom = field.rows.len() - 1;
+        field.rows[bottom] = FULL_ROW ^ 0b11;
+        assert_eq!(clear_readiness(&field), 1);
+        field.rows[bottom] |= 0b10;
+        assert_eq!(clear_readiness(&field), 2);
+        field.hidden = 0b1;
+        assert_eq!(clear_readiness(&field), 0);
+    }
 
     #[test]
     fn compact_search_matches_frame_search_after_entry_inputs() {
