@@ -494,7 +494,8 @@ fn race_value(origin: &Game<'_>, after: &Game<'_>, prior: u16, tuning: RaceTunin
             let distance = i64::from(stop - after.level);
             let readiness = clear_readiness(&after.field);
             value -= i64::from(tuning.stop_cost) * (2 - readiness) * (5 - distance) / 5;
-            if prior == stop {
+            // A clear that lands exactly on the stop still needs another clear to pass it.
+            if prior == stop || (lines > 0 && after.level == stop) {
                 value -= i64::from(tuning.stop_cost);
             }
         }
