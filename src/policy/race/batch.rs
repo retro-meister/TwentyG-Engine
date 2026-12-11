@@ -129,7 +129,9 @@ impl RaceRun {
                 let sources = [(forecast(&self.game), Entry::default())];
                 let moves = self.decode(&sources, &answers[0])?;
                 let choices = shortlist(&self.game, moves, self.tuning);
-                if let Some(win) = choices
+                if cfg!(feature = "entry-preview") {
+                    self.apply_active(&super::choose_move(choices, self.tuning));
+                } else if let Some(win) = choices
                     .iter()
                     .find(|choice| choice.after.grade == Grade::GM)
                 {

@@ -138,6 +138,10 @@ pub(super) fn plan(game: &Game<'_>, tuning: RaceTuning) -> Vec<Input> {
         ),
         tuning,
     );
+    choose_move(choices, tuning)
+}
+
+fn choose_move(choices: Vec<Choice>, tuning: RaceTuning) -> Vec<Input> {
     let mut best = None;
     for choice in choices {
         let score = if choice.after.ending.is_some() {
@@ -147,6 +151,8 @@ pub(super) fn plan(game: &Game<'_>, tuning: RaceTuning) -> Vec<Input> {
             -500_000 + choice.value
         } else if let Some(clock) = preview_finish(&choice.after, tuning) {
             finish_priority(clock)
+        } else if cfg!(feature = "entry-preview") {
+            cpu_entry_preview(&choice.after, choice.value, tuning)
         } else if let Some(preview) = spawn(&choice.after, Entry::default()) {
             let future = landings(
                 [(preview, Entry::default())],
@@ -165,6 +171,31 @@ pub(super) fn plan(game: &Game<'_>, tuning: RaceTuning) -> Vec<Input> {
         }
     }
     best.map_or_else(Vec::new, |(_, inputs)| inputs)
+}
+
+fn cpu_entry_preview(after: &Game<'_>, immediate: i64, tuning: RaceTuning) -> i64 {
+    entry_preview(after, immediate, tuning)
+        .unwrap_or_else(|| reference_entry_preview(after, immediate, tuning))
+}
+
+fn reference_entry_preview(after: &Game<'_>, immediate: i64, tuning: RaceTuning) -> i64 {
+    let future = landings(entry_spawns(after), movement_depth(after), false)
+        .into_iter()
+        .map(|landing| {
+            let leaf = evaluate(after, landing, tuning);
+            leaf.value
+        })
+        .max();
+    future.map_or(-500_000 + immediate, |value| 2 * immediate + 3 * value)
+}
+
+fn entry_preview(after: &Game<'_>, immediate: i64, tuning: RaceTuning) -> Option<i64> {
+    let (future, _) = resident::best_entry::<true>(after, tuning)?;
+    Some(if future == i64::MIN {
+        -500_000 + immediate
+    } else {
+        2 * immediate + 3 * future
+    })
 }
 
 fn shortlist(game: &Game<'_>, moves: Vec<Landing>, tuning: RaceTuning) -> Vec<Choice> {
@@ -566,6 +597,36 @@ fn clear_readiness(field: &crate::Field) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_blocked_spawn_penalizes_the_current_move() {
+        let mut game = Game::seeded(Mode::TwentyG, 0);
+        game.state = State::EntryDelay(crate::ENTRY_DELAY);
+        game.field.rows.fill(FULL_ROW);
+        game.field.hidden = FULL_ROW;
+        assert_eq!(
+            entry_preview(&game, -100, RaceTuning::default()),
+            Some(-500_100)
+        );
+    }
+
+    #[test]
+    fn entry_preview_matches_frame_search_and_only_sees_one_piece() {
+        for mode in [Mode::TwentyG, Mode::Master] {
+            let tuning = RaceTuning::for_mode(mode);
+            let mut scores = Vec::new();
+            for hidden in [Piece::S, Piece::I] {
+                let upcoming = [Piece::L, hidden];
+                let mut game = Game::scripted(mode, Piece::T, &upcoming, 100);
+                game.state = State::EntryDelay(crate::ENTRY_DELAY);
+                game.field.rows[crate::HEIGHT - 1] = FULL_ROW ^ 0b111;
+                let actual = entry_preview(&game, 0, tuning).unwrap();
+                assert_eq!(actual, reference_entry_preview(&game, 0, tuning));
+                scores.push(actual);
+            }
+            assert_eq!(scores[0], scores[1]);
+        }
+    }
 
     #[test]
     fn preview_finish_predicts_the_clock_of_the_visible_piece() {

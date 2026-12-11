@@ -83,7 +83,7 @@ fn enter_turn<const LOW: bool>(
     tuning: RaceTuning,
 ) -> Option<()> {
     if matches!(game.state, State::EntryDelay(ENTRY_DELAY)) {
-        let entry = choose_entry::<LOW>(game, tuning)?;
+        let (_, entry) = best_entry::<LOW>(game, tuning)?;
         while matches!(
             game.state,
             State::EntryDelay(_) | State::EntryEnd | State::Spawn
@@ -107,7 +107,10 @@ fn play_placement(game: &mut Game<'_>, digest: &mut u64, path: &[u8]) {
     }
 }
 
-fn choose_entry<const LOW: bool>(game: &Game<'_>, tuning: RaceTuning) -> Option<Entry> {
+pub(super) fn best_entry<const LOW: bool>(
+    game: &Game<'_>,
+    tuning: RaceTuning,
+) -> Option<(i64, Entry)> {
     let mut roots = [[0; INPUT_WORDS]; MAX_SPAWNS];
     let mut sources: [Option<(Game<'static>, Entry)>; MAX_SPAWNS] = core::array::from_fn(|_| None);
     let mut count = 0;
@@ -125,7 +128,7 @@ fn choose_entry<const LOW: bool>(game: &Game<'_>, tuning: RaceTuning) -> Option<
         }
     }
     if count == 0 {
-        return Some(Entry::default());
+        return Some((i64::MIN, Entry::default()));
     }
     let (first, _) = sources[0].as_ref()?;
     if LOW && first.mode.gravity(first.level) < 20 * crate::ONE_ROW {
@@ -144,7 +147,7 @@ fn choose_entry<const LOW: bool>(game: &Game<'_>, tuning: RaceTuning) -> Option<
                 best = (value, *entry);
             }
         }
-        return Some(best.1);
+        return Some(best);
     }
     let mut answer = [0; OUTPUT_WORDS];
     compact20g::search_entry(&compact20g::batch_query(&roots[..count]), &mut answer);
@@ -161,7 +164,7 @@ fn choose_entry<const LOW: bool>(game: &Game<'_>, tuning: RaceTuning) -> Option<
             best = (value, *entry);
         }
     }
-    Some(best.1)
+    Some(best)
 }
 
 fn search<const LOW: bool>(active: &Game<'_>, answer: &mut Moves) -> Option<usize> {
@@ -258,6 +261,9 @@ fn preview_value<const LOW: bool>(
     }
     if let Some(clock) = preview_finish(&after, tuning) {
         return Some(finish_priority(clock));
+    }
+    if cfg!(feature = "entry-preview") {
+        return super::entry_preview(&after, value, tuning);
     }
     let Some(preview) = spawn(&after, Entry::default()) else {
         return Some(-500_000 + value);
