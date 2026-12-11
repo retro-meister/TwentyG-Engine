@@ -1,8 +1,11 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use super::compact20g::{self, INPUT_WORDS, OUTPUT_WORDS};
-use super::{CheckpointTuning, Evaluation, board_value, evaluate_landing, forecast};
+use super::{CheckpointTuning, board_value, forecast, settle_landing};
 use crate::{DAS_DELAY, GM_CHECKPOINTS, Game, Grade, Input, Piece, State};
+
+mod batch;
+pub use batch::{RaceResult, RaceRun, race_reference};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RaceTuning {
@@ -57,6 +60,14 @@ struct Choice {
 }
 
 pub(super) fn plan_entry(game: &Game<'_>, tuning: RaceTuning) -> Entry {
+    landings(entry_spawns(game), movement_depth(game), false)
+        .into_iter()
+        .map(|landing| evaluate(game, landing, tuning))
+        .max_by_key(|choice| choice.value)
+        .map_or_else(Entry::default, |choice| choice.entry)
+}
+
+fn entry_spawns<'a>(game: &'a Game<'_>) -> impl Iterator<Item = (Game<'static>, Entry)> + 'a {
     let entries = [Input::Neutral, Input::Left, Input::Right]
         .into_iter()
         .flat_map(|direction| {
@@ -67,26 +78,21 @@ pub(super) fn plan_entry(game: &Game<'_>, tuning: RaceTuning) -> Entry {
                     rotation,
                 })
         });
-    let sources = entries.filter_map(|entry| spawn(game, entry).map(|game| (game, entry)));
-    landings(sources, movement_depth(game), false)
-        .into_iter()
-        .map(|landing| evaluate(game, landing, tuning))
-        .max_by_key(|choice| choice.value)
-        .map_or_else(Entry::default, |choice| choice.entry)
+    entries.filter_map(|entry| spawn(game, entry).map(|game| (game, entry)))
 }
 
 pub(super) fn plan(game: &Game<'_>, tuning: RaceTuning) -> Vec<Input> {
-    let mut choices: Vec<_> = landings(
-        [(forecast(game), Entry::default())],
-        movement_depth(game),
-        true,
-    )
-    .into_iter()
-    .map(|landing| evaluate(game, landing, tuning))
-    .collect();
-    choices.sort_by_key(|choice| -choice.value);
+    let choices = shortlist(
+        game,
+        landings(
+            [(forecast(game), Entry::default())],
+            movement_depth(game),
+            true,
+        ),
+        tuning,
+    );
     let mut best = None;
-    for choice in choices.into_iter().take(7) {
+    for choice in choices {
         let score = if choice.after.ending.is_some() {
             if choice.after.grade == Grade::GM {
                 return choice.inputs;
@@ -112,6 +118,16 @@ pub(super) fn plan(game: &Game<'_>, tuning: RaceTuning) -> Vec<Input> {
     best.map_or_else(Vec::new, |(_, inputs)| inputs)
 }
 
+fn shortlist(game: &Game<'_>, moves: Vec<Landing>, tuning: RaceTuning) -> Vec<Choice> {
+    let mut choices: Vec<_> = moves
+        .into_iter()
+        .map(|landing| evaluate(game, landing, tuning))
+        .collect();
+    choices.sort_by_key(|choice| -choice.value);
+    choices.truncate(7);
+    choices
+}
+
 fn spawn(game: &Game<'_>, entry: Entry) -> Option<Game<'static>> {
     let mut position = forecast(game);
     while matches!(
@@ -135,22 +151,10 @@ fn movement_depth(game: &Game<'_>) -> usize {
 pub fn landing_case(
     game: &Game<'_>,
 ) -> Result<([u32; INPUT_WORDS], [u32; OUTPUT_WORDS]), &'static str> {
-    let State::Active { piece, remaining } = game.state else {
-        return Err("expected an active piece");
-    };
     if game.mode.gravity(game.level) != 20 * crate::ONE_ROW || game.ending.is_some() {
         return Err("expected a ranked 20G position");
     }
-    let mut board = [0; 21];
-    board[0] = game.field.hidden;
-    board[1..].copy_from_slice(&game.field.rows);
-    let input = compact20g::input_words(
-        board,
-        piece.kind as u8,
-        [piece.x, piece.y],
-        piece.rotation,
-        [game.previous_input.bits(), game.das, remaining],
-    );
+    let input = query_input(game).ok_or("expected an active piece")?;
     let mut actual = [0; OUTPUT_WORDS];
     compact20g::search(&input, &mut actual);
     if actual[0] == compact20g::OVERFLOW {
@@ -180,6 +184,22 @@ pub fn landing_case(
         }
     }
     Ok((input, actual))
+}
+
+fn query_input(game: &Game<'_>) -> Option<[u32; INPUT_WORDS]> {
+    let State::Active { piece, remaining } = game.state else {
+        return None;
+    };
+    let mut board = [0; 21];
+    board[0] = game.field.hidden;
+    board[1..].copy_from_slice(&game.field.rows);
+    Some(compact20g::input_words(
+        board,
+        piece.kind as u8,
+        [piece.x, piece.y],
+        piece.rotation,
+        [game.previous_input.bits(), game.das, remaining],
+    ))
 }
 
 fn landings(
@@ -292,9 +312,10 @@ fn landings(
     result
 }
 
-fn evaluate(origin: &Game<'_>, landing: Landing, tuning: RaceTuning) -> Choice {
+fn evaluate(origin: &Game<'_>, mut landing: Landing, tuning: RaceTuning) -> Choice {
     let prior = landing.state.level;
-    let (after, _) = evaluate_landing(landing.state, Evaluation::Baseline);
+    settle_landing(&mut landing.state);
+    let after = landing.state;
     let lines = i32::from(after.level - prior);
     let stage = usize::from(prior >= 300) + usize::from(prior >= 500);
     let (level, target, _) = GM_CHECKPOINTS[stage];

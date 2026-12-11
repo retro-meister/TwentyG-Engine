@@ -8,10 +8,19 @@ use crate::shape_masks::SHAPES;
 pub const INPUT_WORDS: usize = 13;
 pub const OUTPUT_WORDS: usize = 129;
 pub const OVERFLOW: u32 = u32::MAX;
+pub const MAX_SPAWNS: usize = 9;
+pub const BATCH_INPUT_WORDS: usize = 12 + MAX_SPAWNS * 2;
+pub const BATCH_OUTPUT_WORDS: usize = 1 + (OUTPUT_WORDS - 1) * 2;
+pub type Query = [u32; BATCH_INPUT_WORDS];
+pub type Answer = [u32; BATCH_OUTPUT_WORDS];
 
 const MAX_NODES: usize = 1024;
 const POSES: usize = 21 * 13 * 4;
 const CONTROLS: usize = 3 * 4 * 2;
+const ROOT_LINK: u16 = 0x8000;
+const SOURCE_SHIFT: u32 = 44;
+const POSE_SHIFT: u32 = 48;
+const FRAMES_SHIFT: u32 = 59;
 
 #[derive(Clone, Copy)]
 struct Node {
@@ -96,7 +105,14 @@ fn blocked(rows: &[u16; 21], x: i8, y: i8, mut shape: u16, kick_scan: bool) -> O
     None
 }
 
-fn move_piece(rows: &[u16; 21], kind: usize, mut node: Node, direction: u8, turn: u8) -> Node {
+fn move_piece(
+    rows: &[u16; 21],
+    columns: &[u32; 10],
+    kind: usize,
+    mut node: Node,
+    direction: u8,
+    turn: u8,
+) -> Node {
     if turn != 0 {
         let rotation = (node.rotation + if turn == 2 { 3 } else { 1 }) & 3;
         let shape = SHAPES[kind][usize::from(rotation)];
@@ -122,11 +138,23 @@ fn move_piece(rows: &[u16; 21], kind: usize, mut node: Node, direction: u8, turn
         }
         node.charged = node.charged && node.direction == direction;
     }
-    let y = node.y;
-    while blocked(rows, node.x, node.y + 1, shape, false).is_none() {
-        node.y += 1;
+    let mut cells = shape;
+    let mut drop = 20;
+    // Each column has a floor bit. The first set bit below a piece cell
+    // gives its drop distance, so the closest collision sets the limit.
+    while cells != 0 && drop != 0 {
+        let bit = cells.trailing_zeros() as i8;
+        cells &= cells - 1;
+        let x = node.x + bit % 4;
+        let y = node.y + bit / 4;
+        if !(0..10).contains(&x) || y >= 19 {
+            drop = 0;
+        } else {
+            drop = drop.min((columns[x as usize] >> (y + 2)).trailing_zeros() as i8);
+        }
     }
-    node.lock = if node.y != y { 29 } else { node.lock - 1 };
+    node.y += drop;
+    node.lock = if drop != 0 { 29 } else { node.lock - 1 };
     node.direction = direction;
     node.turn = turn;
     node.depth += 1;
@@ -149,22 +177,15 @@ pub fn input_words(
     words
 }
 
-/// Write a count followed by the packed landings in CPU search order.
-/// An unsupported position or insufficient scratch space produces OVERFLOW.
-pub fn search(words: &[u32], result: &mut [u32]) {
-    let mut rows = [0; 21];
-    for (index, row) in rows.iter_mut().enumerate() {
-        *row = (words[index / 2] >> (16 * (index % 2))) as u16;
-    }
-    let [x, y, rotation, kind] = words[11].to_le_bytes();
+fn root_node(rows: &[u16; 21], pose: u32, controls: u32) -> Option<Node> {
+    let [x, y, rotation, kind] = pose.to_le_bytes();
     let kind = usize::from(kind);
-    let [previous, das, lock, _] = words[12].to_le_bytes();
+    let [previous, das, lock, _] = controls.to_le_bytes();
     let direction = (previous >> 1) & 3;
-    result[0] = OVERFLOW;
     let turn = match previous >> 4 {
         4 => 3,
         turn @ 0..=2 => turn,
-        _ => return,
+        _ => return None,
     };
     let root = Node {
         x: x as i8,
@@ -185,10 +206,10 @@ pub fn search(words: &[u32], result: &mut [u32]) {
         || !(-3..=9).contains(&root.x)
         || !(-1..20).contains(&root.y)
     {
-        return;
+        return None;
     }
     if blocked(
-        &rows,
+        rows,
         root.x,
         root.y,
         SHAPES[kind][usize::from(rotation)],
@@ -196,17 +217,112 @@ pub fn search(words: &[u32], result: &mut [u32]) {
     )
     .is_some()
     {
+        return None;
+    }
+    Some(root)
+}
+
+/// Write a count followed by the packed landings in CPU search order.
+/// An unsupported position or insufficient scratch space produces OVERFLOW.
+pub fn search(words: &[u32], result: &mut [u32]) {
+    walk::<false>(&words[..11], words[11] >> 24, &words[11..13], result);
+}
+
+/// Pack entry variants for a shared board in the same order used by the CPU.
+pub fn batch_query(spawns: &[[u32; INPUT_WORDS]]) -> Query {
+    let mut query = [0; BATCH_INPUT_WORDS];
+    query[..11].copy_from_slice(&spawns[0][..11]);
+    query[11] = spawns[0][11] >> 24;
+    for (root, spawn) in query[12..].chunks_exact_mut(2).zip(spawns) {
+        root.copy_from_slice(&spawn[11..13]);
+    }
+    query[11] |= (spawns.len() as u32) << 8;
+    query
+}
+
+/// Each landing includes its shortest input path and selected entry variant.
+pub fn search_batch(query: &Query, result: &mut Answer) {
+    let roots = (query[11] >> 8) as usize;
+    if !(1..=MAX_SPAWNS).contains(&roots) {
+        result[0] = OVERFLOW;
         return;
     }
+    walk::<true>(
+        &query[..11],
+        query[11] & 255,
+        &query[12..12 + 2 * roots],
+        result,
+    );
+}
+
+pub fn path(answer: &Answer, index: usize) -> (usize, u32, [u8; 11]) {
+    let at = 1 + index * 2;
+    let packed = u64::from(answer[at]) | (u64::from(answer[at + 1]) << 32);
+    let frames = (packed >> FRAMES_SHIFT) as usize;
+    assert!((1..=11).contains(&frames));
+    let mut inputs = [0; 11];
+    for (index, input) in inputs[..frames].iter_mut().enumerate() {
+        let code = (packed >> (index * 4)) as usize & 15;
+        *input = [0, 2, 4][code & 3] | [0, 16, 32, 64][code >> 2];
+    }
+    inputs[frames - 1] |= 1;
+    let pose = ((packed >> POSE_SHIFT) & 0x7ff) as u32;
+    (
+        ((packed >> SOURCE_SHIFT) & 15) as usize,
+        ((frames as u32) << 16) | pose,
+        inputs,
+    )
+}
+
+fn packed_path(queue: &[u32], links: &[u16], mut index: usize, placed: Node) -> u64 {
+    let mut packed = u64::from(placed.turn) << ((u32::from(placed.depth) - 1) * 4 + 2);
+    let mut link = links[index];
+    while link & ROOT_LINK == 0 {
+        let node = Node::unpack(queue[index]);
+        let code = node.direction | (node.turn << 2);
+        packed |= u64::from(code) << ((u32::from(node.depth) - 1) * 4);
+        index = usize::from(link);
+        link = links[index];
+    }
+    packed | (u64::from(link & !ROOT_LINK) << SOURCE_SHIFT)
+}
+
+fn walk<const PATHS: bool>(board: &[u32], kind: u32, roots: &[u32], result: &mut [u32]) {
+    let mut rows = [0; 21];
+    let mut columns = [1 << 21; 10];
+    for (index, row) in rows.iter_mut().enumerate() {
+        *row = (board[index / 2] >> (16 * (index % 2))) as u16;
+        let mut cells = *row & 0x3ff;
+        while cells != 0 {
+            columns[cells.trailing_zeros() as usize] |= 1 << index;
+            cells &= cells - 1;
+        }
+    }
+    let kind = kind as usize;
+    result[0] = OVERFLOW;
 
     let mut queue = [0; MAX_NODES];
+    let mut links = [0; MAX_NODES];
     let mut visited = [0; (POSES * CONTROLS).div_ceil(32)];
     let mut found = [0; POSES.div_ceil(32)];
     let mut read = 0;
-    let mut end = 1;
+    let mut end = 0;
     let mut written = 0;
-    queue[0] = root.pack();
-    insert(&mut visited, root.key());
+    for (source, root) in roots.chunks_exact(2).enumerate() {
+        if (root[0] >> 24) as usize != kind {
+            return;
+        }
+        let Some(node) = root_node(&rows, root[0], root[1]) else {
+            return;
+        };
+        if insert(&mut visited, node.key()) {
+            queue[end] = node.pack();
+            if PATHS {
+                links[end] = ROOT_LINK | source as u16;
+            }
+            end += 1;
+        }
+    }
     while read < end {
         let node = Node::unpack(queue[read]);
         read += 1;
@@ -215,7 +331,7 @@ pub fn search(words: &[u32], result: &mut [u32]) {
             if turn != 0 && node.turn == turn {
                 continue;
             }
-            let placed = move_piece(&rows, kind, node, 0, turn);
+            let placed = move_piece(&rows, &columns, kind, node, 0, turn);
             let word = landing_word(
                 kind,
                 placed.x,
@@ -224,11 +340,20 @@ pub fn search(words: &[u32], result: &mut [u32]) {
                 u32::from(placed.depth),
             );
             if insert(&mut found, (word & 0xffff) as usize) {
-                written += 1;
-                if written >= result.len() {
+                let index = 1 + if PATHS { written * 2 } else { written };
+                if index + usize::from(PATHS) >= result.len() {
                     return;
                 }
-                result[written] = word;
+                if PATHS {
+                    let packed = packed_path(&queue, &links, read - 1, placed)
+                        | (u64::from(word & 0xffff) << POSE_SHIFT)
+                        | (u64::from(placed.depth) << FRAMES_SHIFT);
+                    result[index] = packed as u32;
+                    result[index + 1] = (packed >> 32) as u32;
+                } else {
+                    result[index] = word;
+                }
+                written += 1;
             }
         }
         if node.depth == 10 {
@@ -242,12 +367,15 @@ pub fn search(words: &[u32], result: &mut [u32]) {
                 if turn != 0 && (node.turn == turn || kind == 5) {
                     continue;
                 }
-                let next = move_piece(&rows, kind, node, direction, turn);
+                let next = move_piece(&rows, &columns, kind, node, direction, turn);
                 if next.lock != 0 && insert(&mut visited, next.key()) {
                     if end == MAX_NODES {
                         return;
                     }
                     queue[end] = next.pack();
+                    if PATHS {
+                        links[end] = (read - 1) as u16;
+                    }
                     end += 1;
                 }
             }

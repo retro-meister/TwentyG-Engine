@@ -4,6 +4,7 @@
 pub mod compact20g;
 #[path = "../../../src/shape_masks.rs"]
 mod shape_masks;
+mod sweep;
 
 use std::error::Error;
 use std::hint::black_box;
@@ -16,13 +17,16 @@ type Answer = [u32; OUTPUT_WORDS];
 
 #[cfg(feature = "gpu")]
 mod gpu {
-    use super::{Answer, Query, check, search};
-    use cuda_core::{CudaContext, DeviceBuffer, LaunchConfig1D};
+    use super::{Answer, Query, check, compact20g::search_batch, search, sweep};
+    use cuda_core::{CudaContext, DeviceBuffer, DeviceCopy, LaunchConfig1D, PinnedHostBuffer};
     use cuda_device::{DisjointSlice, cuda_module, kernel, launch_contract, thread};
     use std::error::Error;
     use std::time::Instant;
+    use twentyg_engine::policy::{RaceAnswer, RaceQuery};
 
     const THREADS: u32 = 128;
+    const RACE_THREADS: u32 = 32;
+    const MIN_GPU_QUERIES: usize = 2048;
 
     #[cuda_module]
     mod kernels {
@@ -37,6 +41,116 @@ mod gpu {
                 search(query, answer);
             }
         }
+
+        #[launch_contract(domain = 1, block = (32, 1, 1))]
+        #[kernel]
+        pub fn race(queries: &[RaceQuery], mut answers: DisjointSlice<RaceAnswer>) {
+            let index = thread::index_1d();
+            if let (Some(query), Some(answer)) = (queries.get(index.get()), answers.get_mut(index))
+            {
+                search_batch(query, answer);
+            }
+        }
+    }
+
+    pub(super) fn games(
+        config: &sweep::Config,
+        hybrid: bool,
+    ) -> Result<sweep::Run, Box<dyn Error + Send + Sync>> {
+        let context = CudaContext::new(0)?;
+        let stream = context.new_stream()?;
+        // Cargo oxide builds the host module and its device artifact together.
+        let module = unsafe { kernels::load(&context)? };
+        let mut input = DeviceBuffer::<RaceQuery>::zeroed(&stream, 0)?;
+        let mut output = DeviceBuffer::<RaceAnswer>::zeroed(&stream, 0)?;
+        let mut staging = None;
+        let mut submit = std::time::Duration::ZERO;
+        let mut wait = std::time::Duration::ZERO;
+        let mut batch = 0_usize;
+        let mut cpu_batches = 0_usize;
+        let mut sampled = 0_u32;
+        let mut device_ms = 0.0;
+        let begin = context.new_event()?;
+        let end = context.new_event()?;
+        let run = sweep::batched(config, |queries, answers| {
+            let size = queries.len();
+            if hybrid && size < MIN_GPU_QUERIES {
+                sweep::cpu_batch(queries, answers);
+                cpu_batches += 1;
+                return Ok(());
+            }
+            let sample = batch.is_multiple_of(64);
+            batch += 1;
+            let started = Instant::now();
+            if input.len() < size {
+                let capacity = size.next_power_of_two();
+                input = DeviceBuffer::zeroed(&stream, capacity)?;
+                output = DeviceBuffer::zeroed(&stream, capacity)?;
+                staging = Some((
+                    PinnedHostBuffer::<RaceQuery>::zeroed(&context, capacity)?,
+                    PinnedHostBuffer::<RaceAnswer>::zeroed(&context, capacity)?,
+                ));
+            }
+            let mut device_queries = prefix(&input, size)?;
+            let mut device_answers = prefix(&output, size)?;
+            let blocks = u32::try_from(size)?.div_ceil(RACE_THREADS);
+            let launch = module.prepare_race(LaunchConfig1D::new(blocks, RACE_THREADS, 0))?;
+
+            let (host_queries, host_answers) = staging.as_mut().unwrap();
+            host_queries[..size].copy_from_slice(queries);
+            let queued = (|| -> Result<(), Box<dyn Error + Send + Sync>> {
+                // Both staging buffers stay alive and untouched until the stream sync.
+                unsafe {
+                    device_queries
+                        .copy_from_host_async_unchecked(&stream, &host_queries[..size])?;
+                }
+                if sample {
+                    begin.record(&stream)?;
+                }
+                module.race(&stream, &launch, &device_queries, &mut device_answers)?;
+                if sample {
+                    end.record(&stream)?;
+                }
+                unsafe { device_answers.copy_to_pinned_host_async(&stream, host_answers)? };
+                Ok(())
+            })();
+            submit += started.elapsed();
+            let started = Instant::now();
+            if let Err(error) = stream.synchronize() {
+                // If completion is unknown, CUDA may still be using this memory.
+                std::mem::forget(staging.take());
+                return Err(error.into());
+            }
+            wait += started.elapsed();
+            queued?;
+            if sample {
+                sampled += 1;
+                device_ms += f64::from(begin.elapsed_time(&end)?);
+            }
+            answers.copy_from_slice(&staging.as_ref().unwrap().1[..size]);
+            Ok(())
+        })?;
+        if hybrid {
+            eprintln!("Batch dispatch: {batch} GPU, {cpu_batches} CPU");
+        }
+        eprintln!(
+            "CUDA wall time: buffer setup and submission {:.3}s; wait {:.3}s; mean device search {:.3}ms ({} sampled batches)",
+            submit.as_secs_f64(),
+            wait.as_secs_f64(),
+            device_ms / f64::from(sampled.max(1)),
+            sampled
+        );
+        Ok(run)
+    }
+
+    fn prefix<T: DeviceCopy>(
+        buffer: &DeviceBuffer<T>,
+        len: usize,
+    ) -> Result<DeviceBuffer<T>, cuda_core::DriverError> {
+        let view = buffer.slice(0..len)?;
+        // The allocation is initialized, and all prefix views use its tracked
+        // storage owner. Each batch completes before either buffer is reused.
+        unsafe { DeviceBuffer::from_storage_copy(view.storage().clone(), len) }
     }
 
     pub(super) fn run(
@@ -119,6 +233,11 @@ fn fixture(path: &str) -> Result<(Vec<Query>, Vec<Answer>), Box<dyn Error>> {
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if let Some((command, args)) = args.split_first()
+        && command == "sweep"
+    {
+        return sweep::run(args).map_err(|error| -> Box<dyn Error> { error });
+    }
     let (path, repeats) = match args.as_slice() {
         [path] => (path, 20),
         [path, repeats] => (path, repeats.parse::<usize>()?),

@@ -1,0 +1,289 @@
+use std::error::Error;
+use std::time::{Duration, Instant};
+
+use rayon::prelude::*;
+use twentyg_engine::Mode;
+#[cfg(feature = "gpu")]
+use twentyg_engine::policy::RaceQuery;
+use twentyg_engine::policy::{
+    RaceAnswer, RaceResult, RaceRun, RaceTuning, race_reference, search_race_query,
+};
+
+type BenchError = Box<dyn Error + Send + Sync>;
+const DEFAULT_GROUP: usize = 4096;
+
+pub(super) struct Config {
+    mode: Mode,
+    seeds: Vec<u16>,
+    group: usize,
+}
+
+pub(super) struct Run {
+    pub results: Vec<RaceResult>,
+    elapsed: Duration,
+    backend: Duration,
+    queries: usize,
+    batches: usize,
+    fallbacks: u32,
+}
+
+pub(super) fn run(args: &[String]) -> Result<(), BenchError> {
+    let [mode, count, tail @ ..] = args else {
+        return Err(usage().into());
+    };
+    let mode = match mode.as_str() {
+        "20g" => Mode::TwentyG,
+        "master" => Mode::Master,
+        _ => return Err(usage().into()),
+    };
+    let count = count.parse::<usize>()?;
+    let (first, group, verification): (usize, usize, &str) = match tail {
+        [] => (0, DEFAULT_GROUP, "verify"),
+        [first] => (first.parse()?, DEFAULT_GROUP, "verify"),
+        [first, group] => (first.parse()?, group.parse()?, "verify"),
+        [first, group, verification]
+            if matches!(
+                verification.as_str(),
+                "verify" | "compare" | "cpu" | "gpu" | "hybrid"
+            ) =>
+        {
+            (first.parse()?, group.parse()?, verification.as_str())
+        }
+        _ => return Err(usage().into()),
+    };
+    if count == 0 || group == 0 || first.checked_add(count).is_none_or(|end| end > 65536) {
+        return Err(usage().into());
+    }
+    if matches!(verification, "gpu" | "hybrid") && !cfg!(feature = "gpu") {
+        return Err("rebuild with --features gpu to run the CUDA backend".into());
+    }
+    let seeds = (first..first + count)
+        .map(|index| (index as u16).wrapping_mul(40503).wrapping_add(12907))
+        .collect();
+    let config = Config {
+        mode,
+        seeds,
+        group: group.min(count),
+    };
+    let tuning = RaceTuning::default();
+    eprintln!(
+        "{:?}: {} seeds, up to {} games in flight, {} CPU workers",
+        mode,
+        count,
+        config.group,
+        rayon::current_num_threads()
+    );
+
+    let reference = if verification == "verify" {
+        let start = Instant::now();
+        let results: Vec<_> = config
+            .seeds
+            .par_iter()
+            .map(|&seed| race_reference(mode, seed, tuning))
+            .collect();
+        eprintln!(
+            "Frame CPU: {:.2} games/s ({:.3}s)",
+            count as f64 / start.elapsed().as_secs_f64(),
+            start.elapsed().as_secs_f64()
+        );
+        Some(results)
+    } else {
+        None
+    };
+
+    let cpu = if !matches!(verification, "gpu" | "hybrid") {
+        let run = cpu_games(&config, tuning)?;
+        report("Compact CPU", &run);
+        if let Some(expected) = &reference {
+            check(expected, &run.results)?;
+        }
+        Some(run)
+    } else {
+        None
+    };
+
+    #[cfg(feature = "gpu")]
+    let results = if verification == "cpu" {
+        cpu.unwrap().results
+    } else {
+        let hybrid = verification == "hybrid";
+        let run = super::gpu::games(&config, hybrid)?;
+        report(if hybrid { "Hybrid" } else { "Batched GPU" }, &run);
+        if let Some(cpu) = &cpu {
+            check(&cpu.results, &run.results)?;
+        }
+        run.results
+    };
+    #[cfg(not(feature = "gpu"))]
+    let results = cpu.unwrap().results;
+
+    println!("seed,level,score,grade,frames,passed_300,passed_500,input_digest");
+    for result in results {
+        println!(
+            "{},{},{},{},{},{},{},{:016x}",
+            result.seed,
+            result.level,
+            result.score,
+            result.grade.label(),
+            result.frames,
+            result.checkpoints[0],
+            result.checkpoints[1],
+            result.input_digest
+        );
+    }
+    Ok(())
+}
+
+fn usage() -> &'static str {
+    "Usage: twentyg-cuda-benchmark sweep <20g|master> <games> [offset [games-in-flight [verify|compare|cpu|gpu|hybrid]]]"
+}
+
+#[cfg(feature = "gpu")]
+pub(super) fn cpu_batch(queries: &[RaceQuery], answers: &mut [RaceAnswer]) {
+    queries
+        .par_iter()
+        .zip(answers.par_iter_mut())
+        .for_each(|(query, answer)| search_race_query(query, answer));
+}
+
+fn cpu_games(config: &Config, tuning: RaceTuning) -> Result<Run, BenchError> {
+    let start = Instant::now();
+    let games: Vec<_> = config
+        .seeds
+        .par_iter()
+        .map(|&seed| {
+            let mut game = RaceRun::new(config.mode, seed, tuning);
+            let mut answers = Vec::<RaceAnswer>::new();
+            let mut searches = 0;
+            game.advance(&[])?;
+            while game.result().is_none() {
+                let queries = game.queries();
+                if queries.is_empty() {
+                    return Err("game stalled without a landing query");
+                }
+                answers.resize(queries.len(), [0; std::mem::size_of::<RaceAnswer>() / 4]);
+                for (query, answer) in queries.iter().zip(&mut answers) {
+                    search_race_query(query, answer);
+                }
+                searches += queries.len();
+                game.advance(&answers)?;
+            }
+            Ok((game.result().unwrap(), searches, game.fallbacks()))
+        })
+        .collect::<Result<_, _>>()?;
+    let mut run = Run {
+        results: Vec::with_capacity(games.len()),
+        elapsed: start.elapsed(),
+        backend: Duration::ZERO,
+        queries: 0,
+        batches: 0,
+        fallbacks: 0,
+    };
+    for (result, searches, fallbacks) in games {
+        run.results.push(result);
+        run.queries += searches;
+        run.fallbacks += fallbacks;
+    }
+    Ok(run)
+}
+
+#[cfg(feature = "gpu")]
+pub(super) fn batched(
+    config: &Config,
+    mut backend: impl FnMut(&[RaceQuery], &mut [RaceAnswer]) -> Result<(), BenchError>,
+) -> Result<Run, BenchError> {
+    let start = Instant::now();
+    let mut run = Run {
+        results: Vec::with_capacity(config.seeds.len()),
+        elapsed: Duration::ZERO,
+        backend: Duration::ZERO,
+        queries: 0,
+        batches: 0,
+        fallbacks: 0,
+    };
+    let mut queries = Vec::new();
+    let mut replies = Vec::new();
+    let mut offsets = Vec::new();
+    for seeds in config.seeds.chunks(config.group) {
+        let mut games: Vec<_> = seeds
+            .par_iter()
+            .map(|&seed| {
+                let mut game = RaceRun::new(config.mode, seed, RaceTuning::default());
+                game.advance(&[])?;
+                Ok::<_, &'static str>(game)
+            })
+            .collect::<Result<_, _>>()?;
+        loop {
+            queries.clear();
+            offsets.clear();
+            for game in &games {
+                let start = queries.len();
+                queries.extend_from_slice(game.queries());
+                offsets.push(start..queries.len());
+            }
+            if queries.is_empty() {
+                break;
+            }
+            replies.resize(queries.len(), [0; std::mem::size_of::<RaceAnswer>() / 4]);
+            let start = Instant::now();
+            backend(&queries, &mut replies)?;
+            run.backend += start.elapsed();
+            run.queries += queries.len();
+            run.batches += 1;
+            games
+                .par_iter_mut()
+                .zip(&offsets)
+                .try_for_each(|(game, range)| {
+                    if range.is_empty() {
+                        return Ok(());
+                    }
+                    game.advance(&replies[range.clone()])
+                })?;
+        }
+        for game in games {
+            run.fallbacks += game.fallbacks();
+            run.results.push(
+                game.result()
+                    .ok_or("game stalled without a landing query")?,
+            );
+        }
+    }
+    run.elapsed = start.elapsed();
+    Ok(run)
+}
+
+fn check(expected: &[RaceResult], actual: &[RaceResult]) -> Result<(), BenchError> {
+    if expected.len() != actual.len() {
+        return Err("different number of completed games".into());
+    }
+    for (expected, actual) in expected.iter().zip(actual) {
+        if expected != actual {
+            return Err(
+                format!("full-game parity failed: expected {expected:?}, got {actual:?}").into(),
+            );
+        }
+    }
+    eprintln!(
+        "Full-game parity passed for {} input digests and results",
+        actual.len()
+    );
+    Ok(())
+}
+
+fn report(label: &str, run: &Run) {
+    eprintln!(
+        "{label}: {:.2} games/s ({:.3}s); {} searches; {} fallback(s)",
+        run.results.len() as f64 / run.elapsed.as_secs_f64(),
+        run.elapsed.as_secs_f64(),
+        run.queries,
+        run.fallbacks
+    );
+    if run.batches != 0 {
+        eprintln!(
+            "  Search backend {:.3}s in {} batches; engine, scoring and orchestration {:.3}s",
+            run.backend.as_secs_f64(),
+            run.batches,
+            (run.elapsed - run.backend).as_secs_f64()
+        );
+    }
+}

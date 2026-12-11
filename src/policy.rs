@@ -4,7 +4,8 @@ mod compact20g;
 mod race;
 mod rollout;
 
-pub use race::{RaceTuning, landing_case};
+pub use compact20g::{Answer as RaceAnswer, Query as RaceQuery, search_batch as search_race_query};
+pub use race::{RaceResult, RaceRun, RaceTuning, landing_case, race_reference};
 pub use rollout::{FEATURE_NAMES, MoveRanker, TrainingPair};
 
 use std::collections::{HashSet, VecDeque};
@@ -381,22 +382,7 @@ pub fn audit_move_coverage(game: &Game<'_>) -> Option<PlacementAudit> {
 fn evaluate_landing(mut game: Game<'static>, evaluation: Evaluation) -> (Game<'static>, i64) {
     let before = game.observe();
     let ranked = game.ending.is_none();
-    while game.observe().phase == Phase::Locking {
-        game.step(Input::Neutral).unwrap();
-    }
-    let lines = if before.level == 999 {
-        match game.state {
-            State::Clearing { rows, .. } => rows.count_ones() as i32,
-            _ => 0,
-        }
-    } else {
-        i32::from(game.observe().level - before.level)
-    };
-    if !ranked || game.ending.is_none() {
-        while game.observe().phase == Phase::Clear {
-            game.step(Input::Neutral).unwrap();
-        }
-    }
+    let lines = settle_landing(&mut game);
     let after = game.observe();
     let value = match evaluation {
         Evaluation::Checkpoint(tuning) if ranked => {
@@ -408,6 +394,28 @@ fn evaluate_landing(mut game: Game<'static>, evaluation: Evaluation) -> (Game<'s
         _ => i64::from(board_value(after.board_rows, lines, None)),
     };
     (game, value)
+}
+
+fn settle_landing(game: &mut Game<'_>) -> i32 {
+    let prior = game.level;
+    let ranked = game.ending.is_none();
+    while matches!(game.state, State::Locking { .. }) {
+        game.step(Input::Neutral).unwrap();
+    }
+    let lines = if prior == 999 {
+        match game.state {
+            State::Clearing { rows, .. } => rows.count_ones() as i32,
+            _ => 0,
+        }
+    } else {
+        i32::from(game.level - prior)
+    };
+    if !ranked || game.ending.is_none() {
+        while matches!(game.state, State::Clearing { .. }) {
+            game.step(Input::Neutral).unwrap();
+        }
+    }
+    lines
 }
 
 fn checkpoint_value(
@@ -459,18 +467,21 @@ fn board_value(board: Board, lines: i32, weights: Option<(&CheckpointWeights, i3
     let mut holes = 0;
     let mut depth = 0;
     let mut row_transitions = 0;
+    let mut covered = 0;
     for (row, cells) in board.into_iter().enumerate() {
         let level = 20 - row as i32;
-        for (col, top) in height.iter_mut().enumerate() {
-            if cells & (1 << col) != 0 {
-                if *top == 0 {
-                    *top = level;
-                }
-            } else if *top != 0 {
-                holes += 1;
-                depth += *top - level;
-            }
+        let mut tops = cells & !covered;
+        while tops != 0 {
+            height[tops.trailing_zeros() as usize] = level;
+            tops &= tops - 1;
         }
+        let mut gaps = covered & !cells;
+        holes += gaps.count_ones() as i32;
+        while gaps != 0 {
+            depth += height[gaps.trailing_zeros() as usize] - level;
+            gaps &= gaps - 1;
+        }
+        covered |= cells;
         let with_walls = (cells << 1) | 1 | (1 << 11);
         row_transitions += ((with_walls ^ (with_walls >> 1)) & 0x7ff).count_ones() as i32;
     }

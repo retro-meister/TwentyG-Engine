@@ -10,6 +10,8 @@ publish = false
 gpu = ["dep:cuda-core", "dep:cuda-device", "dep:cuda-host"]
 
 [dependencies]
+rayon = "1"
+twentyg-engine = { path = "../.." }
 cuda-core = { git = "https://github.com/NVIDIA/cuda-rust.git", rev = "6450374d9b346a46c0de11f283ebd4d8db036622", optional = true }
 cuda-device = { git = "https://github.com/NVIDIA/cuda-rust.git", rev = "6450374d9b346a46c0de11f283ebd4d8db036622", optional = true }
 cuda-host = { git = "https://github.com/NVIDIA/cuda-rust.git", rev = "6450374d9b346a46c0de11f283ebd4d8db036622", optional = true }
