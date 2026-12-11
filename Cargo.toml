@@ -7,6 +7,7 @@ default-run = "play"
 [features]
 default = ["entry-preview"]
 entry-preview = []
+learned-value = ["entry-preview"]
 gui = ["dep:macroquad"]
 
 [dependencies]

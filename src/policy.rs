@@ -3,6 +3,8 @@
 mod compact20g;
 mod race;
 mod rollout;
+mod value;
+pub use value::{VALUE_FEATURES, value_samples};
 
 pub use compact20g::{Answer as RaceAnswer, Query as RaceQuery, search_batch as search_race_query};
 pub use race::{

@@ -15,6 +15,7 @@ use twentyg_engine::{Game, Grade, Mode, Phase};
 const USAGE: &str = "Usage: sweep <20g|master> <policy> <tune|holdout> <games> <300|500|999> [workers [offset]]\n\
     Policies: baseline, checkpoint, checkpoint:WEIGHTS, race, race:WEIGHTS,tempo,stack[,clear_cost,stop_cost], rollout, learned:WEIGHT_FILE, collect, audit\n\
     WEIGHTS: early_score,early_tetris,early_danger,late_score,late_tetris,late_danger,relax_below\n\
+    Usage: sweep samples <20g|master> <seed>\n\
     Usage: sweep trace <20g|master> <policy> <seed>\n\
     Usage: sweep landings <games> > fixtures.bin";
 const SPLIT_SIZE: usize = 1 << (u16::BITS - 1);
@@ -329,6 +330,30 @@ fn sweep(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+fn samples(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    let [mode, seed] = args else {
+        return Err(USAGE.into());
+    };
+    let mode = match mode.as_str() {
+        "20g" => Mode::TwentyG,
+        "master" => Mode::Master,
+        _ => return Err(USAGE.into()),
+    };
+    let seed: u16 = seed.parse()?;
+    println!(
+        "seed,gm,remaining,{}",
+        twentyg_engine::policy::VALUE_FEATURES.join(",")
+    );
+    for row in twentyg_engine::policy::value_samples(mode, seed) {
+        print!("{seed},{},{}", u8::from(row.gm), row.remaining_frames);
+        for value in row.features {
+            print!(",{value}");
+        }
+        println!();
+    }
+    Ok(())
+}
+
 fn trace(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let [mode, policy, seed] = args else {
         return Err(USAGE.into());
@@ -413,6 +438,7 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     let result = match args.split_first() {
+        Some((command, args)) if command == "samples" => samples(args),
         Some((command, args)) if command == "trace" => trace(args),
         Some((command, args)) if command == "landings" => export_landings(args),
         _ => sweep(&args),

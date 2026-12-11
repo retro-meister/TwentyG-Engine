@@ -83,7 +83,7 @@ fn enter_turn<const LOW: bool>(
     tuning: RaceTuning,
 ) -> Option<()> {
     if matches!(game.state, State::EntryDelay(ENTRY_DELAY)) {
-        let (_, entry) = best_entry::<LOW>(game, tuning)?;
+        let (_, entry) = best_entry::<LOW>(game, tuning, false)?;
         while matches!(
             game.state,
             State::EntryDelay(_) | State::EntryEnd | State::Spawn
@@ -110,6 +110,7 @@ fn play_placement(game: &mut Game<'_>, digest: &mut u64, path: &[u8]) {
 pub(super) fn best_entry<const LOW: bool>(
     game: &Game<'_>,
     tuning: RaceTuning,
+    leaf: bool,
 ) -> Option<(i64, Entry)> {
     let mut roots = [[0; INPUT_WORDS]; MAX_SPAWNS];
     let mut sources: [Option<(Game<'static>, Entry)>; MAX_SPAWNS] = core::array::from_fn(|_| None);
@@ -142,7 +143,7 @@ pub(super) fn best_entry<const LOW: bool>(
         for &record in &moves[..len] {
             let (word, soft, source) = master::metadata(record);
             let (active, entry) = sources[source].as_ref()?;
-            let value = rate(game, active, word, soft, tuning)?;
+            let value = entry_score(game, active, word, soft, tuning, leaf)?;
             if value >= best.0 {
                 best = (value, *entry);
             }
@@ -158,7 +159,7 @@ pub(super) fn best_entry<const LOW: bool>(
     for &word in &answer[1..1 + answer[0] as usize] {
         let source = ((word >> 12) & 15) as usize;
         let (active, entry) = sources[source].as_ref()?;
-        let value = rate(game, active, word & !0xf000, 1, tuning)?;
+        let value = entry_score(game, active, word & !0xf000, 1, tuning, leaf)?;
         // The entry planner keeps the last tied move.
         if value >= best.0 {
             best = (value, *entry);
@@ -184,6 +185,26 @@ fn search<const LOW: bool>(active: &Game<'_>, answer: &mut Moves) -> Option<usiz
     Some(len)
 }
 
+fn entry_score(
+    origin: &Game<'_>,
+    active: &Game<'_>,
+    word: u32,
+    soft: u8,
+    tuning: RaceTuning,
+    leaf: bool,
+) -> Option<i64> {
+    let mut after = landing_state(active, word)?;
+    after.soft_drop_frames = soft;
+    settle_landing(&mut after);
+    let value = race_value(origin, &after, active.level, tuning);
+    let bonus = if leaf {
+        crate::policy::value::leaf_bonus(&after)
+    } else {
+        0
+    };
+    Some(value + bonus)
+}
+
 fn rate(
     origin: &Game<'_>,
     active: &Game<'_>,
@@ -191,10 +212,7 @@ fn rate(
     soft: u8,
     tuning: RaceTuning,
 ) -> Option<i64> {
-    let mut after = landing_state(active, word)?;
-    after.soft_drop_frames = soft;
-    settle_landing(&mut after);
-    Some(race_value(origin, &after, active.level, tuning))
+    entry_score(origin, active, word, soft, tuning, false)
 }
 
 fn move_state(record: u64) -> (u32, u8) {

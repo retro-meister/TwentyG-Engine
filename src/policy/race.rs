@@ -183,14 +183,14 @@ fn reference_entry_preview(after: &Game<'_>, immediate: i64, tuning: RaceTuning)
         .into_iter()
         .map(|landing| {
             let leaf = evaluate(after, landing, tuning);
-            leaf.value
+            leaf.value + super::value::leaf_bonus(&leaf.after)
         })
         .max();
     future.map_or(-500_000 + immediate, |value| 2 * immediate + 3 * value)
 }
 
 fn entry_preview(after: &Game<'_>, immediate: i64, tuning: RaceTuning) -> Option<i64> {
-    let (future, _) = resident::best_entry::<true>(after, tuning)?;
+    let (future, _) = resident::best_entry::<true>(after, tuning, true)?;
     Some(if future == i64::MIN {
         -500_000 + immediate
     } else {
