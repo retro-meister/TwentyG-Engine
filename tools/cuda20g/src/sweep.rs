@@ -27,6 +27,37 @@ pub(super) struct Run {
     fallbacks: u32,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Backend {
+    Cpu,
+    Batched,
+    Resident,
+    Staged,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Verification {
+    None,
+    Compact,
+    FrameAndCompact,
+}
+
+fn sweep_mode(name: &str) -> Result<(Backend, Verification), BenchError> {
+    use Backend::{Batched, Cpu, Resident, Staged};
+    use Verification::{Compact, FrameAndCompact};
+    Ok(match name {
+        "cpu" => (Cpu, Verification::None),
+        "gpu" => (Batched, Verification::None),
+        "compare" => (Batched, Compact),
+        "verify" => (Batched, FrameAndCompact),
+        "resident" => (Resident, Verification::None),
+        "resident-verify" => (Resident, Compact),
+        "staged" => (Staged, Verification::None),
+        "staged-verify" => (Staged, Compact),
+        _ => return Err(usage().into()),
+    })
+}
+
 pub(super) fn run(args: &[String]) -> Result<(), BenchError> {
     let [mode, count, tail @ ..] = args else {
         return Err(usage().into());
@@ -37,33 +68,21 @@ pub(super) fn run(args: &[String]) -> Result<(), BenchError> {
         _ => return Err(usage().into()),
     };
     let count = count.parse::<usize>()?;
-    let (first, group, verification): (usize, usize, &str) = match tail {
+    let (first, group, name): (usize, usize, &str) = match tail {
         [] => (0, DEFAULT_GROUP, "verify"),
         [first] => (first.parse()?, DEFAULT_GROUP, "verify"),
         [first, group] => (first.parse()?, group.parse()?, "verify"),
-        [first, group, verification]
-            if matches!(
-                verification.as_str(),
-                "verify"
-                    | "compare"
-                    | "cpu"
-                    | "gpu"
-                    | "resident"
-                    | "resident-verify"
-                    | "staged"
-                    | "staged-verify"
-            ) =>
-        {
-            (first.parse()?, group.parse()?, verification.as_str())
-        }
+        [first, group, name] => (first.parse()?, group.parse()?, name),
         _ => return Err(usage().into()),
     };
+    let (backend, verification) = sweep_mode(name)?;
     if count == 0 || group == 0 || first.checked_add(count).is_none_or(|end| end > 65536) {
         return Err(usage().into());
     }
-    let staged = matches!(verification, "staged" | "staged-verify");
-    let resident = staged || matches!(verification, "resident" | "resident-verify");
-    if (resident || verification == "gpu") && !cfg!(feature = "gpu") {
+    if !cfg!(feature = "gpu")
+        && (matches!(backend, Backend::Resident | Backend::Staged)
+            || (backend == Backend::Batched && verification == Verification::None))
+    {
         return Err("rebuild with --features gpu to run the CUDA backend".into());
     }
     let seeds = (first..first + count)
@@ -83,7 +102,7 @@ pub(super) fn run(args: &[String]) -> Result<(), BenchError> {
         rayon::current_num_threads()
     );
 
-    let reference = if verification == "verify" {
+    let reference = if verification == Verification::FrameAndCompact {
         let start = Instant::now();
         let results: Vec<_> = config
             .seeds
@@ -100,7 +119,7 @@ pub(super) fn run(args: &[String]) -> Result<(), BenchError> {
         None
     };
 
-    let cpu = if !matches!(verification, "gpu" | "resident" | "staged") {
+    let cpu = if backend == Backend::Cpu || verification != Verification::None {
         let run = cpu_games(&config, tuning)?;
         report("Compact CPU", &run);
         if let Some(expected) = &reference {
@@ -112,28 +131,21 @@ pub(super) fn run(args: &[String]) -> Result<(), BenchError> {
     };
 
     #[cfg(feature = "gpu")]
-    let results = if verification == "cpu" {
-        cpu.unwrap().results
-    } else {
-        let run = if resident {
-            resident_games(&config, tuning, staged)?
-        } else {
-            super::gpu::games(&config)?
-        };
-        report(
-            if staged {
-                "Staged GPU"
-            } else if resident {
-                "Resident GPU"
-            } else {
-                "Batched GPU"
-            },
-            &run,
-        );
+    let gpu = match backend {
+        Backend::Cpu => None,
+        Backend::Batched => Some(("Batched GPU", super::gpu::games(&config)?)),
+        Backend::Resident => Some(("Resident GPU", resident_games(&config, tuning, false)?)),
+        Backend::Staged => Some(("Staged GPU", resident_games(&config, tuning, true)?)),
+    };
+    #[cfg(feature = "gpu")]
+    let results = if let Some((label, run)) = gpu {
+        report(label, &run);
         if let Some(cpu) = &cpu {
             check(&cpu.results, &run.results)?;
         }
         run.results
+    } else {
+        cpu.unwrap().results
     };
     #[cfg(not(feature = "gpu"))]
     let results = cpu.unwrap().results;
